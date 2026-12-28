@@ -29,7 +29,7 @@ from graphaxis.server.app import create_app
 
 
 def test_version_and_builtin_arcos_queretaro():
-    assert graphaxis.__version__ == "1.4.2"
+    assert graphaxis.__version__ == "1.4.3"
     reg = RealityModuleRegistry()
     mods = reg.list_modules()
     ids = {m.module_id for m in mods}
@@ -317,3 +317,65 @@ def test_v142_fastapi_atom_id_resolution():
         assert r2.status_code == 200
         r3 = client.post("/v1/graph/patch", headers=hdr, json={"atom_id": "studio_3d/soccer_ball_3d", "patch": "SET ball fill=#dc2626", "width": 128, "height": 128})
         assert r3.status_code == 200
+
+
+def test_v143_achromatic_recolor_roi_box_and_unknown_key_warning():
+    from graphaxis import EditOp, HybridImageEditor
+
+    # Build synthetic scene: dark shaded square inside ROI + identical dark shadow outside ROI + white stripe
+    arr = np.full((96, 96, 4), (70, 120, 50, 255), dtype=np.uint8)
+    # Dark shadow outside ROI (top-left) must remain 100% bit-identical
+    arr[4:20, 4:20] = (12, 12, 14, 255)
+    # Shaded black object inside ROI [0.25..0.75]
+    yy, xx = np.mgrid[28:68, 28:68]
+    grad = ((xx - 28) / 39.0 * 32.0).astype(np.uint8)
+    arr[28:68, 28:68, 0] = 8 + grad
+    arr[28:68, 28:68, 1] = 8 + grad
+    arr[28:68, 28:68, 2] = 10 + grad
+    arr[28:68, 28:68, 3] = 255
+    # Bright white patch to verify white -> navy recolor
+    white_arr = np.full((64, 64, 4), (245, 245, 245, 255), dtype=np.uint8)
+
+    editor = HybridImageEditor(arr, n_regions=8)
+    res_norm = editor.apply([
+        EditOp.from_dict({
+            "op": "recolor",
+            "source_color": "#0c0c0c",
+            "color": "#e30613",
+            "tolerance": 0.25,
+            "roi_box": [0.25, 0.25, 0.75, 0.75],
+            "feather_px": 1.0,
+            "foo_param": 123,
+        })
+    ])
+    # 1. Unknown key warning surfaced cleanly
+    assert any("foo_param" in w for w in res_norm.warnings)
+    # 2. Black shaded patch became vibrant red with preserved internal shading variance
+    patch = res_norm.rgba[28:68, 28:68, :3].astype(np.float32)
+    assert patch[:, :, 0].mean() > 150.0, f"expected vibrant red, got mean={patch.mean(axis=(0,1))}"
+    assert (patch[:, :, 0] - patch[:, :, 1]).mean() > 90.0
+    assert patch[:, :, 0].std() > 10.0, f"expected preserved shading variance, got std={patch[:,:,0].std():.2f}"
+    # 3. Dark shadow outside roi_box is 100% bit-identical
+    assert np.array_equal(res_norm.rgba[4:20, 4:20, :3], arr[4:20, 4:20, :3])
+
+    # 4. Pixel roi_box works identically
+    res_px = editor.apply([
+        EditOp.from_dict({
+            "op": "recolor",
+            "source_color": "#0c0c0c",
+            "color": "#e30613",
+            "tolerance": 0.25,
+            "roi_box": [24, 24, 72, 72],
+            "feather_px": 0.0,
+        })
+    ])
+    assert np.array_equal(res_px.rgba[4:20, 4:20, :3], arr[4:20, 4:20, :3])
+    assert res_px.rgba[48, 48, 0] > 150
+
+    # 5. White -> navy recolor lowers lightness cleanly and boosts blue dominance
+    w_res = HybridImageEditor(white_arr, n_regions=4).apply([
+        EditOp.from_dict({"op": "recolor", "source_color": "#f5f5f5", "color": "#1d4ed8", "tolerance": 0.20, "feather_px": 0.0})
+    ])
+    px_navy = w_res.rgba[32, 32, :3].astype(np.int16)
+    assert px_navy[2] > px_navy[0] + 60
+    assert px_navy.mean() < 170

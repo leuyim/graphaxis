@@ -41,20 +41,97 @@ _EDIT_FLOAT_FIELDS = (
 )
 
 
+_KNOWN_EDIT_KEYS = frozenset({
+    "op",
+    "regions",
+    "region",
+    "position",
+    "query",
+    "semantic_query",
+    "target",
+    "color",
+    "to",
+    "target_color",
+    "new_color",
+    "hex",
+    "source_color",
+    "from",
+    "from_color",
+    "match_color",
+    "bg_color",
+    "target_bg",
+    "background_color",
+    "roi_box",
+    "bbox",
+    "roi",
+    "box",
+    "auto_inpaint",
+    "overlay_scene",
+    "bg_scene",
+    "hue",
+    "hue_deg",
+    "sat",
+    *_EDIT_FLOAT_FIELDS,
+})
+
+
 def edit_ops_reference() -> str:
     """Return a compact, canonical EditOp JSON schema for LLMs and agents."""
     return (
         "EditOp JSON (use exact key 'color', NOT 'to'; optional 'query' selects regions without SAM/DINO):\n"
-        "- recolor: {op:'recolor', query?:'green grass', regions:[0,1] or ['R0','R1'], position?, color:'#hex', "
-        "source_color?:'#hex', tolerance?:0.30, strength?:1.0, feather_px?:2.5}\n"
-        "- relight: {op:'relight', query?, regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, "
+        "- recolor: {op:'recolor', query?:'green grass', regions:[0,1] or ['R0','R1'], position?, "
+        "roi_box?:[x1,y1,x2,y2], color:'#hex', source_color?:'#hex', tolerance?:0.30, strength?:1.0, feather_px?:2.5}\n"
+        "- relight: {op:'relight', query?, regions?, roi_box?:[x1,y1,x2,y2], exposure?:0.0, warmth?:0.0, contrast?:1.0, "
         "hue_shift?:0.0, saturation?:1.0, color?:'#hex', strength?:1.0}\n"
-        "- bokeh: {op:'bokeh', query?, regions:[fg_ids], blur_radius?:10.0}\n"
-        "- replace_bg: {op:'replace_bg', query?, regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), bg_color?:'#hex', bg_scene?:'.gax'}\n"
-        "- inpaint: {op:'inpaint', query?, regions:[hole_ids]}\n"
-        "- warp: {op:'warp', query?, regions:[id], dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
+        "- bokeh: {op:'bokeh', query?, regions:[fg_ids], roi_box?, blur_radius?:10.0}\n"
+        "- replace_bg: {op:'replace_bg', query?, regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), roi_box?, bg_color?:'#hex', bg_scene?:'.gax'}\n"
+        "- inpaint: {op:'inpaint', query?, regions:[hole_ids], roi_box?}\n"
+        "- warp: {op:'warp', query?, regions:[id], roi_box?, dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
         "- overlay: {op:'overlay', overlay_scene:'.gax'}"
     )
+
+
+def _parse_roi_box(raw: Any) -> list[float]:
+    if isinstance(raw, dict):
+        if all(k in raw for k in ("x1", "y1", "x2", "y2")):
+            vals = [raw["x1"], raw["y1"], raw["x2"], raw["y2"]]
+        elif all(k in raw for k in ("x", "y", "w", "h")):
+            x = float(raw["x"])
+            y = float(raw["y"])
+            vals = [x, y, x + float(raw["w"]), y + float(raw["h"])]
+        else:
+            raise ValueError("roi_box dict must contain {x1,y1,x2,y2} or {x,y,w,h}.")
+    elif isinstance(raw, (list, tuple)) and len(raw) == 4:
+        vals = list(raw)
+    else:
+        raise ValueError("roi_box must be [x1, y1, x2, y2] (normalized 0..1 or pixels) or {x1,y1,x2,y2}.")
+    out: list[float] = []
+    for item in vals:
+        fv = float(item)
+        if not math.isfinite(fv):
+            raise ValueError(f"Non-finite float in roi_box: {item!r}")
+        out.append(fv)
+    if abs(out[2] - out[0]) < 1e-6 or abs(out[3] - out[1]) < 1e-6:
+        raise ValueError(f"Degenerate roi_box with zero area: {out}")
+    return out
+
+
+def _roi_mask(roi_box: list[float], w: int, h: int) -> np.ndarray:
+    x1, y1, x2, y2 = roi_box
+    if max(abs(v) for v in roi_box) <= 1.05:
+        px1, px2 = x1 * w, x2 * w
+        py1, py2 = y1 * h, y2 * h
+    else:
+        px1, px2 = x1, x2
+        py1, py2 = y1, y2
+    ix0 = max(0, min(w, int(round(min(px1, px2)))))
+    ix1 = max(0, min(w, int(round(max(px1, px2)))))
+    iy0 = max(0, min(h, int(round(min(py1, py2)))))
+    iy1 = max(0, min(h, int(round(max(py1, py2)))))
+    m = np.zeros((h, w), dtype=bool)
+    if ix1 > ix0 and iy1 > iy0:
+        m[iy0:iy1, ix0:ix1] = True
+    return m
 
 
 def _parse_region_id(raw: Any) -> int:
@@ -93,6 +170,8 @@ class EditOp:
     overlay_scene: Optional[SceneGraph | dict[str, Any] | str] = None
     bg_scene: Optional[SceneGraph | dict[str, Any] | str] = None
     bg_color: Optional[str] = None
+    roi_box: Optional[list[float]] = None
+    unknown_keys: list[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "EditOp":
@@ -167,6 +246,13 @@ class EditOp:
         for sc_field in ("overlay_scene", "bg_scene"):
             if sc_field in data and data[sc_field] is not None:
                 kwargs[sc_field] = data[sc_field]
+        for roi_alias in ("roi_box", "bbox", "roi", "box"):
+            if data.get(roi_alias) is not None:
+                kwargs["roi_box"] = _parse_roi_box(data[roi_alias])
+                break
+        unknown = sorted(str(k) for k in data.keys() if k not in _KNOWN_EDIT_KEYS)
+        if unknown:
+            kwargs["unknown_keys"] = unknown
         return cls(**kwargs)
 
 
@@ -208,13 +294,18 @@ class HybridImageEditor:
 
     def _resolve_mask(self, op: EditOp) -> np.ndarray:
         if op.regions is None and op.position is None:
+            if op.roi_box is not None:
+                return _roi_mask(op.roi_box, self.seg.width, self.seg.height)
             return np.zeros((self.seg.height, self.seg.width), dtype=bool)
         rids = select_regions_by_query(
             self.seg,
             region_ids=op.regions,
             position=op.position,
         )
-        return self.seg.mask_for(rids)
+        m = self.seg.mask_for(rids)
+        if op.roi_box is not None:
+            m = m & _roi_mask(op.roi_box, self.seg.width, self.seg.height)
+        return m
 
     def apply(self, ops: list[EditOp], *, device: str = "auto", llm_client: Optional[Any] = None) -> EditResult:
         start = time.perf_counter()
@@ -244,24 +335,32 @@ class HybridImageEditor:
 
         for op in resolved_ops:
             kind = op.op.lower()
+            if op.unknown_keys:
+                warnings.append(
+                    f"EditOp '{kind}' ignored unknown key(s): {', '.join(op.unknown_keys)}."
+                )
             if kind == "recolor":
                 if not op.color:
                     warnings.append("recolor: missing 'color' parameter; defaulted to #38bdf8.")
                 if op.source_color:
-                    mask_b = (
-                        self._resolve_mask(op)
-                        if (op.regions is not None or op.position is not None)
-                        else np.ones((h, w), dtype=bool)
-                    )
+                    if op.regions is not None or op.position is not None or op.roi_box is not None:
+                        mask_b = self._resolve_mask(op)
+                    else:
+                        mask_b = np.ones((h, w), dtype=bool)
                 else:
                     mask_b = self._resolve_mask(op)
                 if not np.any(mask_b):
-                    warnings.append(f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}).")
+                    warnings.append(
+                        f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}, roi_box={op.roi_box})."
+                    )
                     continue
                 target_rgba = parse_color_rgba(op.color or "#38bdf8", [], (0.22, 0.74, 0.97, 1.0))
                 target_ok = rgb_to_oklch_array(target_rgba[:3][None, None, :])[0, 0]
                 ok = rgb_to_oklch_array(cur[..., :3])
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                if op.roi_box is not None:
+                    # Strictly confine feathered edge inside ROI so outside pixels stay 100% bit-identical
+                    alpha_m = np.where(_roi_mask(op.roi_box, w, h), alpha_m, 0.0)
                 if op.source_color:
                     src_rgba = parse_color_rgba(op.source_color, [], (0.3, 0.6, 0.3, 1.0))
                     src_rgb = src_rgba[:3][None, None, :]
@@ -277,15 +376,41 @@ class HybridImageEditor:
                             f"recolor skipped: no pixels matched source_color={op.source_color} within tolerance={tol:.2f}."
                         )
                         continue
-                # Preserve pixel L (real shading/folds/texture), transfer C and H toward target
+                # Preserve pixel shading/texture while re-mapping L on achromatic/dark/light pixels (e.g. black -> red)
+                src_l = ok[..., 0]
+                src_c = ok[..., 1]
+                tgt_l = float(target_ok[0])
+                tgt_c = float(target_ok[1])
+                tgt_h = float(target_ok[2])
+                dark_factor = np.clip((0.36 - src_l) / 0.24, 0.0, 1.0)
+                dark_neutral = np.clip((0.50 - src_l) / 0.22, 0.0, 1.0) * np.clip((0.08 - src_c) / 0.055, 0.0, 1.0)
+                light_factor = np.clip((src_l - 0.82) / 0.14, 0.0, 1.0) * np.clip((0.06 - src_c) / 0.05, 0.0, 1.0)
+                gray_factor = np.clip((0.035 - src_c) / 0.03, 0.0, 1.0) * np.clip(np.abs(tgt_l - src_l) / 0.25, 0.0, 1.0)
+                l_shift_w = np.maximum(
+                    np.maximum(np.maximum(dark_factor, dark_neutral), light_factor),
+                    gray_factor * 0.75,
+                )
+
                 new_ok = ok.copy()
-                new_ok[..., 1] = ok[..., 1] * (1.0 - alpha_m) + (target_ok[1] * 0.85 + ok[..., 1] * 0.15) * alpha_m
-                # Shortest angular interpolation for hue
-                dh = ((target_ok[2] - ok[..., 2] + 540.0) % 360.0) - 180.0
-                new_ok[..., 2] = (ok[..., 2] + dh * alpha_m) % 360.0
+                active_m = alpha_m > 1e-3
+                if np.any(active_m):
+                    med_l = float(np.median(src_l[active_m]))
+                    rel_shade = np.clip((src_l - med_l) * 1.10, -0.24, 0.30)
+                    mapped_l = np.clip(tgt_l * 0.88 + rel_shade, 0.08, 0.96)
+                    eff_l_w = alpha_m * l_shift_w
+                    new_ok[..., 0] = src_l * (1.0 - eff_l_w) + mapped_l * eff_l_w
+
+                c_gain = 0.85 + 0.12 * l_shift_w
+                new_ok[..., 1] = src_c * (1.0 - alpha_m) + (tgt_c * c_gain + src_c * (1.0 - c_gain)) * alpha_m
+                # Shortest angular interpolation for chromatic pixels; snap hue directly on low-chroma darks/grays
+                dh = ((tgt_h - ok[..., 2] + 540.0) % 360.0) - 180.0
+                interp_h = (ok[..., 2] + dh * alpha_m) % 360.0
+                snap_m = (src_c < 0.025) | (dark_neutral > 0.65)
+                new_ok[..., 2] = np.where(snap_m, tgt_h * alpha_m + ok[..., 2] * (1.0 - alpha_m), interp_h)
+                new_ok[..., 2] = np.where((src_c < 0.025) & (alpha_m > 0.5), tgt_h, new_ok[..., 2])
                 rgb_new = (np.clip(oklch_to_rgb_array(new_ok), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
-                cur[..., :3] = np.where((alpha_m > 1e-3)[..., None], rgb_new, cur[..., :3])
-                total_edited |= alpha_m > 1e-3
+                cur[..., :3] = np.where(active_m[..., None], rgb_new, cur[..., :3])
+                total_edited |= active_m
 
             elif kind == "relight":
                 if (
@@ -297,8 +422,10 @@ class HybridImageEditor:
                     and op.color is None
                 ):
                     warnings.append("relight: no non-neutral lighting/hue/color parameters provided.")
-                mask_b = self._resolve_mask(op) if (op.regions is not None or op.position is not None) else np.ones((h, w), dtype=bool)
+                mask_b = self._resolve_mask(op) if (op.regions is not None or op.position is not None or op.roi_box is not None) else np.ones((h, w), dtype=bool)
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                if op.roi_box is not None:
+                    alpha_m = np.where(_roi_mask(op.roi_box, w, h), alpha_m, 0.0)
                 rgb_f = cur[..., :3].astype(np.float32) / 255.0
                 gain = 2.0 ** float(op.exposure)
                 lit = (rgb_f * gain - 0.5) * float(op.contrast) + 0.5
@@ -348,6 +475,8 @@ class HybridImageEditor:
                     tol = float(op.tolerance) if float(op.tolerance) > 0.0 else 0.30
                     tol = max(0.02, min(1.0, tol))
                     fg_mask = dist_rgb > tol
+                    if op.roi_box is not None:
+                        fg_mask = fg_mask | (~_roi_mask(op.roi_box, w, h))
                 else:
                     fg_mask = np.zeros((h, w), dtype=bool)
                 if not np.any(fg_mask) and not op.source_color:
