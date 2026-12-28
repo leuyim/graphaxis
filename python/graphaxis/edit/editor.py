@@ -44,15 +44,15 @@ _EDIT_FLOAT_FIELDS = (
 def edit_ops_reference() -> str:
     """Return a compact, canonical EditOp JSON schema for LLMs and agents."""
     return (
-        "EditOp JSON (use exact key 'color', NOT 'to'):\n"
-        "- recolor: {op:'recolor', regions:[0,1] or ['R0','R1'], position?, color:'#hex', "
+        "EditOp JSON (use exact key 'color', NOT 'to'; optional 'query' selects regions without SAM/DINO):\n"
+        "- recolor: {op:'recolor', query?:'green grass', regions:[0,1] or ['R0','R1'], position?, color:'#hex', "
         "source_color?:'#hex', tolerance?:0.30, strength?:1.0, feather_px?:2.5}\n"
-        "- relight: {op:'relight', regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, "
+        "- relight: {op:'relight', query?, regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, "
         "hue_shift?:0.0, saturation?:1.0, color?:'#hex', strength?:1.0}\n"
-        "- bokeh: {op:'bokeh', regions:[fg_ids], blur_radius?:10.0}\n"
-        "- replace_bg: {op:'replace_bg', regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), bg_color?:'#hex', bg_scene?:'.gax'}\n"
-        "- inpaint: {op:'inpaint', regions:[hole_ids]}\n"
-        "- warp: {op:'warp', regions:[id], dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
+        "- bokeh: {op:'bokeh', query?, regions:[fg_ids], blur_radius?:10.0}\n"
+        "- replace_bg: {op:'replace_bg', query?, regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), bg_color?:'#hex', bg_scene?:'.gax'}\n"
+        "- inpaint: {op:'inpaint', query?, regions:[hole_ids]}\n"
+        "- warp: {op:'warp', query?, regions:[id], dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
         "- overlay: {op:'overlay', overlay_scene:'.gax'}"
     )
 
@@ -73,6 +73,7 @@ class EditOp:
     op: str  # recolor | relight | bokeh | replace_bg | inpaint | warp | overlay
     regions: Optional[list[int]] = None
     position: Optional[str] = None
+    query: Optional[str] = None
     color: Optional[str] = None
     source_color: Optional[str] = None
     tolerance: float = 0.0
@@ -138,6 +139,12 @@ class EditOp:
 
         if data.get("position") is not None:
             kwargs["position"] = str(data["position"])
+        q_val = data.get("query")
+        for alias in ("semantic_query", "target"):
+            if q_val is None and data.get(alias) is not None:
+                q_val = data[alias]
+        if q_val is not None and str(q_val).strip():
+            kwargs["query"] = str(q_val).strip()[:256]
         if "auto_inpaint" in data and data["auto_inpaint"] is not None:
             kwargs["auto_inpaint"] = bool(data["auto_inpaint"])
         for ffield in _EDIT_FLOAT_FIELDS:
@@ -209,7 +216,7 @@ class HybridImageEditor:
         )
         return self.seg.mask_for(rids)
 
-    def apply(self, ops: list[EditOp], *, device: str = "auto") -> EditResult:
+    def apply(self, ops: list[EditOp], *, device: str = "auto", llm_client: Optional[Any] = None) -> EditResult:
         start = time.perf_counter()
         cur = self.original.copy()
         h, w = cur.shape[:2]
@@ -217,7 +224,25 @@ class HybridImageEditor:
         warnings: list[str] = []
         engine = GraphAxisEngine(device=device)
 
-        for op in ops:
+        resolved_ops: list[EditOp] = []
+        for raw_op in ops:
+            if raw_op.query and raw_op.regions is None and raw_op.position is None and raw_op.op.lower() != "overlay":
+                from dataclasses import replace as _dc_replace
+                from ..understand.semantic_select import select_regions_semantic
+
+                sel = select_regions_semantic(self.seg, raw_op.query, llm_client=llm_client)
+                updates: dict[str, Any] = {"regions": sel.region_ids}
+                if raw_op.source_color is None and sel.source_color and raw_op.op.lower() in ("recolor", "replace_bg"):
+                    updates["source_color"] = sel.source_color
+                    if float(raw_op.tolerance) <= 0.0:
+                        updates["tolerance"] = sel.tolerance
+                resolved_ops.append(_dc_replace(raw_op, **updates))
+                if not sel.region_ids:
+                    warnings.append(f"semantic query '{raw_op.query}' matched 0 regions ({sel.method}).")
+            else:
+                resolved_ops.append(raw_op)
+
+        for op in resolved_ops:
             kind = op.op.lower()
             if kind == "recolor":
                 if not op.color:

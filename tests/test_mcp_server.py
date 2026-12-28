@@ -41,6 +41,7 @@ def test_mcp_protocol_and_all_tools() -> None:
         "svg_to_gax",
         "fit_2dgs",
         "search_visual_atoms",
+        "refine_scene",
     } == names
 
     r_ren = srv.handle_request(

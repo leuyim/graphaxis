@@ -21,6 +21,7 @@ from ..img2graph import image_to_graph
 from ..ir import apply_patch, gax_syntax_reference, heal_scene, scene_to_gax
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
+from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
 from ..splat2d import fit_image_to_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
@@ -157,6 +158,26 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "atom_id": {"type": "string"},
                 "limit": {"type": "integer", "default": 5},
             },
+        },
+    },
+    {
+        "name": "refine_scene",
+        "description": "Run Director -> optional distilled Micro-Refiner -> crisp text re-stamp pipeline using RGB+Depth+Normals+Masks (falls back cleanly to pure math).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gax": {"type": "string"},
+                "prompt": {"type": "string", "default": ""},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+                "refiner_provider": {"type": "string", "enum": ["none", "comfyui", "a1111", "openai-compatible"], "default": "none"},
+                "refiner_url": {"type": "string", "default": ""},
+                "refiner_model": {"type": "string", "default": ""},
+                "strength": {"type": "number", "default": 0.42},
+                "steps": {"type": "integer", "default": 4},
+                "preserve_text": {"type": "boolean", "default": True},
+            },
+            "required": ["gax"],
         },
     },
 ]
@@ -485,6 +506,51 @@ class GraphAxisMCPServer:
                             indent=2,
                         ),
                     }
+                ],
+                "isError": False,
+            }
+
+        if name == "refine_scene":
+            if not isinstance(args.get("gax"), str) or not args["gax"].strip():
+                raise InvalidParamsError("Tool 'refine_scene' requires non-empty string parameter 'gax'.")
+            prov = str(args.get("refiner_provider", "none")).strip().lower()
+            if prov not in ("none", "comfyui", "a1111", "openai-compatible"):
+                raise InvalidParamsError("Invalid 'refiner_provider'.")
+            strength_raw = args.get("strength", 0.42)
+            strength_val = max(0.05, min(0.95, float(strength_raw)))
+            steps_val = _safe_int_param(args.get("steps"), "steps", 4, 1, 20)
+            cfg = RefinerConfig(
+                provider=prov,  # type: ignore[arg-type]
+                base_url=str(args.get("refiner_url") or ""),
+                model=str(args.get("refiner_model") or ""),
+                steps=steps_val,
+                strength=strength_val,
+            )
+            refiner = UniversalPhotoRefiner(cfg) if prov != "none" else None
+            pipe = HybridDirectorPipeline(engine=self.engine, refiner=refiner)
+            res = pipe.run(
+                args["gax"],
+                prompt=str(args.get("prompt") or ""),
+                width=_safe_int_param(args.get("width"), "width", 512, 16, 2048),
+                height=_safe_int_param(args.get("height"), "height", 512, 16, 2048),
+                strength=strength_val,
+                preserve_text=bool(args.get("preserve_text", True)),
+                fallback_to_math=True,
+            )
+            payload = {
+                "refined_used": res.refined_used,
+                "refiner_provider": res.refiner_provider,
+                "director_ms": res.director_ms,
+                "refine_ms": res.refine_ms,
+                "restamp_ms": res.restamp_ms,
+                "passed": res.verdict.passed,
+                "score": res.verdict.score,
+                "warnings": res.warnings[:8],
+            }
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(payload, indent=2)},
+                    {"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"},
                 ],
                 "isError": False,
             }

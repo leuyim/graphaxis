@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
@@ -24,9 +24,17 @@ from .edit import EditOp, EditResult, HybridImageEditor, edit_ops_reference, inp
 from .understand import (
     DualVerifier,
     RefinementSession,
+    SemanticSelection,
     analyze_image,
     analyze_render,
+    select_regions_semantic,
     summarize_for_llm,
+)
+from .plugins import (
+    DirectorRefineResult,
+    HybridDirectorPipeline,
+    RefinerConfig,
+    UniversalPhotoRefiner,
 )
 from .memory import (
     GraphMemoryStore,
@@ -81,6 +89,12 @@ __all__ = [
     "analyze_render",
     "analyze_image",
     "summarize_for_llm",
+    "SemanticSelection",
+    "select_regions_semantic",
+    "RefinerConfig",
+    "UniversalPhotoRefiner",
+    "DirectorRefineResult",
+    "HybridDirectorPipeline",
     "DualVerifier",
     "RefinementSession",
     "GraphMemoryStore",

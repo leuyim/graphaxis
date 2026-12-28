@@ -30,8 +30,9 @@ from ..ir import apply_patch, heal_scene, scene_to_gax
 from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
+from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
 from ..splat2d import fit_image_to_2dgs, render_2dgs
-from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
+from ..understand import DualVerifier, analyze_image, analyze_render, select_regions_semantic, summarize_for_llm
 
 Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
 _MAX_IMAGE_DIM = 4096
@@ -150,6 +151,22 @@ class SvgImportRequest(BaseModel):
     include_channels: bool = False
 
 
+class RefineRequest(BaseModel):
+    gax: str = Field(max_length=524_288)
+    prompt: str = Field(default="", max_length=4096)
+    width: Optional[int] = Field(default=None, ge=16, le=2048)
+    height: Optional[int] = Field(default=None, ge=16, le=2048)
+    device: Optional[str] = Field(default=None, max_length=32)
+    refiner_provider: str = Field(default="none", max_length=32)
+    refiner_url: str = Field(default="", max_length=512)
+    refiner_model: str = Field(default="", max_length=128)
+    refiner_api_key: Optional[str] = Field(default=None, max_length=512)
+    strength: float = Field(default=0.42, ge=0.05, le=0.95)
+    steps: int = Field(default=4, ge=1, le=20)
+    preserve_text: bool = True
+    fallback_to_math: bool = True
+
+
 def create_app(
     *,
     device: str = "auto",
@@ -208,7 +225,7 @@ def create_app(
         if cl_header:
             try:
                 cl = int(cl_header)
-                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits", "/v1/graph/fit_2dgs") else _MAX_JSON_BODY_BYTES
+                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits", "/v1/graph/fit_2dgs", "/v1/graph/select_regions") else _MAX_JSON_BODY_BYTES
                 if cl > limit:
                     return _apply_sec_headers(JSONResponse({"detail": "Request payload too large."}, status_code=413), path)
             except ValueError:
@@ -638,5 +655,63 @@ def create_app(
             return out
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"fit_2dgs failed: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/refine")
+    def v1_graph_refine(req: RefineRequest):
+        prov = req.refiner_provider.strip().lower()
+        if prov not in ("none", "comfyui", "a1111", "openai-compatible"):
+            raise HTTPException(status_code=400, detail="refiner_provider must be one of: none, comfyui, a1111, openai-compatible.")
+        try:
+            cfg = RefinerConfig(
+                provider=prov,  # type: ignore[arg-type]
+                base_url=req.refiner_url,
+                model=req.refiner_model,
+                api_key=req.refiner_api_key,
+                steps=req.steps,
+                strength=req.strength,
+            )
+            refiner = UniversalPhotoRefiner(cfg) if prov != "none" else None
+            eng = GraphAxisEngine(device=req.device or device)
+            pipe = HybridDirectorPipeline(engine=eng, refiner=refiner)
+            res = pipe.run(
+                req.gax,
+                prompt=req.prompt,
+                width=req.width,
+                height=req.height,
+                strength=req.strength,
+                preserve_text=req.preserve_text,
+                fallback_to_math=req.fallback_to_math,
+            )
+            return {
+                "rgb_png_b64": _png_b64(res.rgba, "RGBA"),
+                "refined_used": res.refined_used,
+                "refiner_provider": res.refiner_provider,
+                "director_ms": res.director_ms,
+                "refine_ms": res.refine_ms,
+                "restamp_ms": res.restamp_ms,
+                "passed": res.verdict.passed,
+                "score": res.verdict.score,
+                "warnings": res.warnings[:8],
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Refiner config error: {sanitize_error_message(exc)}") from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Refine failed: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/select_regions")
+    async def v1_graph_select_regions(
+        image: UploadFile = File(...),
+        query: str = Form(...),
+        n_regions: int = Form(16),
+    ):
+        if not query or len(query) > 512:
+            raise HTTPException(status_code=400, detail="'query' must be 1..512 characters.")
+        raw = await _read_upload_bounded(image)
+        arr = _safe_open_image(raw)
+        try:
+            sel = select_regions_semantic(arr, query, n_regions=max(2, min(64, int(n_regions))))
+            return sel.model_dump()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"select_regions failed: {sanitize_error_message(exc)}") from exc
 
     return app
