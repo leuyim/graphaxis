@@ -15,7 +15,7 @@
 
 **[Español](README.es.md)** · [IR Spec](spec/GRAPH_IR_v1.md) · [Expert Pack Spec](spec/EXPERT_PACK_v1.md) · [SVG vs `.gax` Benchmark](docs/BENCHMARK_SVG_VS_GAX.md) · [Security](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [MCP Directories](docs/MCP_DIRECTORIES.md)
 
-GraphAxis gives **any LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, FastAPI gateways, OpenAI) a deterministic **normalized centered Cartesian canvas** (`x, y ∈ [-1, 1]`, depth `z ∈ [0, 1]`) backed by a fast **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + NumPy fallback** engine. Instead of running heavy 12–24 GB diffusion models, LLMs emit compact mathematical graphs (`.gax`) or differential `PATCH` commands that render in **~2–6 ms on GPU** while outputting **RGB, Depth, Normals, Masks, SVG, and live Timelapse GIFs**.
+GraphAxis gives **any LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, FastAPI gateways, OpenAI) a deterministic **normalized centered Cartesian canvas** (`x, y ∈ [-1, 1]`, depth `z ∈ [0, 1]`) backed by a fast **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + NumPy fallback** engine. Instead of running heavy 12–24 GB diffusion models, LLMs emit compact mathematical graphs (`.gax`), `MODE 3D` PBR scenes, differential `PATCH` commands, or pure-Rust **2D Gaussian Splatting** atoms that render in **~2–6 ms on GPU (2D)** or **~11–179 ms on CPU (0 MB VRAM)** while outputting **RGB, Depth, Normals, Masks, SVG, and live Timelapse GIFs**.
 
 ---
 
@@ -65,6 +65,39 @@ ROTATE pedestal deg=8
 
 ---
 
+## What's New in `v1.0.1` — Hybrid Mathematical WOW Engine (`0 MB VRAM`)
+
+#### `MODE 3D` PBR Raymarching (Cook-Torrance GGX, IQ Soft Shadows, SDF AO, Reflections & Fresnel Glass)
+| Exact Icosahedral Soccer Ball (`149.6 ms` CPU) | Chrome + Torus + Emissive Reflections (`163.5 ms` CPU) |
+| :---: | :---: |
+| ![3D PBR Soccer Ball](docs/assets/studio_3d_soccer.png) | ![3D PBR Sculpture](docs/assets/studio_3d_sculpture.png) |
+
+#### Zero-Noise Radiance Cascades Global Illumination (`2D` & `3D`)
+| 2D Radiance Cascades GI (`28.6 ms` CPU) | 3D Colored Bounce GI (`179.0 ms` CPU) |
+| :---: | :---: |
+| ![2D Radiance Cascades GI](docs/assets/radiance_gi_2d.png) | ![3D Colored Bounce GI](docs/assets/radiance_gi_3d.png) |
+
+#### Cinema HDR (`diffusion_curve` + ACES + Bokeh DoF + Bloom)
+<p align="center"><img src="docs/assets/studio_cinema_hdr.png" alt="Studio Cinema HDR" width="380"></p>
+
+#### Pure-Rust Tile-Based 2D Gaussian Splatting (`fit_image_to_2dgs` / `recolor_oklch`, `0 PyTorch / 0 CUDA`)
+![2D Gaussian Splatting Comparison](docs/assets/splat2d_v100.png)
+
+```python
+from graphaxis import VisualAtomStore, fit_image_to_2dgs, render_2dgs
+
+# Fit any image into resolution-independent 2D Gaussians on CPU (~477 ms, PSNR 36.5 dB, SSIM 0.977)
+atom, _ = fit_image_to_2dgs(rgba, n_gaussians=1500, steps=120, max_dim=256)
+recolored = atom.recolor_oklch("#10b981", strength=0.88, source_hex="#f97316", tolerance=0.32)
+out_512 = render_2dgs(recolored, width=512, height=512)  # ~11.2 ms on CPU!
+
+# Search curated verified 3D/2D/2DGS visual atoms (Qdrant Server -> Embedded -> NumPy cosine)
+with VisualAtomStore() as store:
+    hits = store.search("3d soccer ball", kind="gax_3d", limit=3)
+```
+
+---
+
 ## Measured Benchmarks
 
 Measured on **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + 24-thread CPU (`01_cyber_sunset`, `v0.2.3`, steady-state cached pipeline including all 4 output channels `RGB + Depth + Normals + Masks`):
@@ -75,6 +108,16 @@ Measured on **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + 24-thread C
 | **1024 × 1024** | **5.99 ms** (~167 FPS) | 72.62 ms | — |
 
 > Zero CUDA, zero PyTorch, zero Docker required. `graphaxis` automatically selects `rust-wgpu` → `rust-cpu` → `python-numpy` and supports `--device auto|gpu|cpu|npu` (`npu` routes auxiliary ONNX ML workloads while rendering stays on GPU/CPU).
+
+### `v1.0.1` Hybrid WOW Engine CPU Benchmarks (`0 MB VRAM`, `640×640` / `512×512`)
+| Engine Feature | Resolution | Measured CPU Time | Quality |
+| :--- | :---: | :---: | :---: |
+| **2D Radiance Cascades GI** (`gi_neon_studio/neon_gi_2d`) | 640 × 640 | **28.6 ms** | Zero noise |
+| **Cinema HDR + `diffusion_curve` + Bloom** (`studio_cinema`) | 640 × 640 | **35.7 ms** | ACES Filmic |
+| **`MODE 3D` PBR Soccer Ball** (`studio_3d/soccer_ball_3d`) | 640 × 640 | **149.6 ms** | Exact icosahedron |
+| **`MODE 3D` Chrome/Torus Reflections** (`chrome_glass_sculpture`) | 640 × 640 | **163.5 ms** | 1-bounce PBR |
+| **3D Colored Bounce GI** (`gi_neon_studio/gi_color_bleed_3d`) | 640 × 640 | **179.0 ms** | 6-dir hemisphere |
+| **Pure-Rust 2DGS Fit** (`1,500` Gaussians, `120` steps) | 256 → 512 | **477.1 ms fit / 11.2 ms render** | **PSNR 36.51 dB · SSIM 0.9768** |
 
 ### Token Economy & Fault Tolerance: Raw SVG vs `.gax` IR ([Full Report](docs/BENCHMARK_SVG_VS_GAX.md))
 | Metric | Raw SVG | GraphAxis `.gax` IR |
@@ -103,13 +146,13 @@ Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (
 
 ## 7 Unified Pillars
 
-1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and strict OWASP Top 10 hardening (`0 eval`, `0` unsafe sinks).
-2. **Dual `graph2img` Renderer (`rust-wgpu` / `rust-cpu` / `python-numpy`)** — analytical SDFs + CSG (`smooth_union`, `subtract`, `intersect`, `mirror_x`, `repeat`), Bézier, 2D Gaussians, deterministic PCG-32 fBM noise, 2.5D Blinn-Phong lighting, embedded DejaVu fonts, XML-safe SVG & GIF timelapse, and **4 aligned channels (`RGB + Depth + Normals + Masks`)**.
-3. **`img2graph` Deconstructor & Non-Destructive Editor** — Lab+XY region segmentation (no SAM/DINO), coarse-to-fine anisotropic 2D Gaussian decomposition with real `SSIM / PSNR / Delta-E` verification, OKLCH luminance-preserving recolor, bokeh, mask-aware multi-scale harmonic inpaint, warp, and transparent overlays.
-4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
-5. **Expert Packs (`.gpack`)** — lightweight (<500 KB), training-free domain packs ("LoRAs without training") with stackable weights, injection-safe declarative macros, Style DNA, 5 built-in packs (`marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`), and `create-expert` from reference images.
-6. **Qdrant Visual Graph-RAG** — Named Vectors (`semantic` bilingual EN/ES + `structural` offline 32-dim), automatic cascade **`qdrant-server` → `qdrant-embedded` → `stateless`**, anti-poisoning gate (`verified=True` only), and strict `min_score` cutoff.
-7. **Universal LLM Adapter, OpenAI Drop-In API, MCP Server & Live Web Studio** — works with Ollama, `llama.cpp`, vLLM, Open WebUI, n8n, Claude, Cursor, Antigravity, and Docker / Hugging Face Spaces.
+1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`103` pytest + `5` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
+2. **Dual `graph2img` Renderer (`rust-wgpu` / `rust-cpu` / `python-numpy`)** — **16 2D primitives** (including `sdf_ring`, `sdf_arc`, `diffusion_curve`), **8 3D PBR raymarching primitives** (`MODE 3D` Cook-Torrance GGX, IQ soft shadows, SDF AO, reflections & Fresnel glass refraction), **zero-noise 2D/3D Radiance Cascades GI**, HDR ACES/Reinhard + Bokeh DoF + Bloom, **6 blend modes**, **7 procedural PBR textures + bump**, embedded DejaVu fonts, XML-safe SVG & GIF timelapse, and **4 aligned channels (`RGB + Depth + Normals + Masks`)**.
+3. **Pure-Rust 2DGS + `img2graph` + Non-Destructive Editor** — tile-based `16×16` **2D Gaussian Splatting** rasterizer & differentiable Adam optimizer (`fit_image_to_2dgs` / `render_2dgs` / `composite_2dgs_atom` / `.recolor_oklch`), Lab+XY region segmentation (no SAM/DINO), `SSIM / PSNR / Delta-E` verification, selective OKLCH recolor (`source_color` + `tolerance`), `relight`, `replace_bg`, bokeh, harmonic inpaint, warp, and overlays.
+4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `occluded_by` identification, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
+5. **9 Built-In Expert Packs (`.gpack`)** — lightweight (<500 KB), training-free domain packs with stackable weights, injection-safe macros, Style DNA (`marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`), plus `create-expert` from images or SVGs.
+6. **Qdrant Visual Graph-RAG & `VisualAtomStore`** — Named Vectors (`semantic` + `structural`), curated verified `gax_3d`, `gax_2d`, and `gs2d` reusable atoms, automatic cascade **`qdrant-server` (SSRF-guarded) → `qdrant-embedded` → `stateless`**, anti-poisoning gate (`verified=True` only), and hybrid vector + token search.
+7. **Universal LLM Adapter, OpenAI Drop-In API, 9-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/atoms/{atom_id}`, and `/v1/graph/fit_2dgs`, **9 MCP tools** (adding `fit_2dgs` and `search_visual_atoms`), works with Ollama, `llama.cpp`, vLLM, Open WebUI, n8n, Claude, Cursor, Antigravity, and Docker / Hugging Face Spaces.
 
 ---
 

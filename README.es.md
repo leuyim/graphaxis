@@ -15,7 +15,7 @@
 
 **[English](README.md)** · [Especificación IR](spec/GRAPH_IR_v1.md) · [Especificación Expert Packs](spec/EXPERT_PACK_v1.md) · [Benchmark SVG vs `.gax`](docs/BENCHMARK_SVG_VS_GAX.md) · [Seguridad](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [Directorios MCP](docs/MCP_DIRECTORIES.md)
 
-GraphAxis le da a **cualquier LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, gateways FastAPI, OpenAI) un **lienzo cartesiano normalizado y centrado** (`x, y ∈ [-1, 1]`, profundidad `z ∈ [0, 1]`) respaldado por **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + fallback NumPy**. En lugar de modelos de difusión de 12–24 GB, el LLM emite grafos matemáticos compactos (`.gax`) o parches diferenciales (`PATCH`) que renderizan en **~2–6 ms en GPU** produciendo **RGB, Depth, Normals, Masks, SVG y GIF Timelapse**.
+GraphAxis le da a **cualquier LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, gateways FastAPI, OpenAI) un **lienzo cartesiano normalizado y centrado** (`x, y ∈ [-1, 1]`, profundidad `z ∈ [0, 1]`) respaldado por **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + fallback NumPy**. En lugar de modelos de difusión de 12–24 GB, el LLM emite grafos matemáticos compactos (`.gax`), escenas **`MODE 3D` PBR**, parches diferenciales (`PATCH`) o átomos **2D Gaussian Splatting** en Rust puro que renderizan en **~2–6 ms en GPU (2D)** o **~11–179 ms en CPU (0 MB VRAM)** produciendo **RGB, Depth, Normals, Masks, SVG y GIF Timelapse**.
 
 ---
 
@@ -65,6 +65,39 @@ ROTATE pedestal deg=8
 
 ---
 
+## Novedades `v1.0.1` — Motor Matemático Híbrido (`0 MB VRAM`)
+
+#### Raymarching 3D PBR (`MODE 3D`, Cook-Torrance GGX, sombras suaves IQ, AO SDF, reflejos y vidrio Fresnel)
+| Balón 3D Icosaédrico Exacto (`149.6 ms` CPU) | Cromo + Torus + Reflejos Emisivos (`163.5 ms` CPU) |
+| :---: | :---: |
+| ![Balón 3D PBR](docs/assets/studio_3d_soccer.png) | ![Escultura 3D PBR](docs/assets/studio_3d_sculpture.png) |
+
+#### Iluminación Global Radiance Cascades sin ruido (`2D` y `3D`)
+| Radiance Cascades GI 2D (`28.6 ms` CPU) | Rebote de Color GI 3D (`179.0 ms` CPU) |
+| :---: | :---: |
+| ![Radiance Cascades GI 2D](docs/assets/radiance_gi_2d.png) | ![Radiance Cascades GI 3D](docs/assets/radiance_gi_3d.png) |
+
+#### Cinema HDR (`diffusion_curve` + ACES + Bokeh DoF + Bloom)
+<p align="center"><img src="docs/assets/studio_cinema_hdr.png" alt="Studio Cinema HDR" width="380"></p>
+
+#### 2D Gaussian Splatting en Rust puro (`fit_image_to_2dgs` / `recolor_oklch`, sin PyTorch/CUDA)
+![Comparativa 2D Gaussian Splatting](docs/assets/splat2d_v100.png)
+
+```python
+from graphaxis import VisualAtomStore, fit_image_to_2dgs, render_2dgs
+
+# Ajusta cualquier imagen a Gaussianas 2D independientes de resolución (~477 ms, PSNR 36.5 dB, SSIM 0.977)
+atom, _ = fit_image_to_2dgs(rgba, n_gaussians=1500, steps=120, max_dim=256)
+recolored = atom.recolor_oklch("#10b981", strength=0.88, source_hex="#f97316", tolerance=0.32)
+out_512 = render_2dgs(recolored, width=512, height=512)  # ~11.2 ms en CPU!
+
+# Busca átomos visuales verificados 3D/2D/2DGS (Qdrant Server -> Embebido -> NumPy coseno)
+with VisualAtomStore() as store:
+    hits = store.search("3d soccer ball", kind="gax_3d", limit=3)
+```
+
+---
+
 ## Benchmarks Reales
 
 Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hilos (`01_cyber_sunset`, `v0.2.3`, pipeline cacheado en estado estable, incluyendo los 4 canales `RGB + Depth + Normals + Masks`):
@@ -75,6 +108,16 @@ Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hi
 | **1024 × 1024** | **5.99 ms** (~167 FPS) | 72.62 ms | — |
 
 > Sin CUDA, sin PyTorch y sin Docker obligatorio. `graphaxis` hace fallback automático `rust-wgpu` → `rust-cpu` → `python-numpy` y permite configurar `--device auto|gpu|cpu|npu`.
+
+### Benchmarks CPU `v1.0.1` — Motor Híbrido (`0 MB VRAM`, `640×640` / `512×512`)
+| Característica | Resolución | Tiempo CPU Medido | Calidad |
+| :--- | :---: | :---: | :---: |
+| **Radiance Cascades GI 2D** (`gi_neon_studio/neon_gi_2d`) | 640 × 640 | **28.6 ms** | Cero ruido |
+| **Cinema HDR + `diffusion_curve` + Bloom** (`studio_cinema`) | 640 × 640 | **35.7 ms** | ACES Filmic |
+| **Balón 3D PBR** (`studio_3d/soccer_ball_3d`) | 640 × 640 | **149.6 ms** | Icosaedro exacto |
+| **Cromo/Torus con Reflejos** (`chrome_glass_sculpture`) | 640 × 640 | **163.5 ms** | PBR 1 rebote |
+| **Rebote de Color GI 3D** (`gi_neon_studio/gi_color_bleed_3d`) | 640 × 640 | **179.0 ms** | Hemisferio 6 dirs |
+| **2DGS en Rust puro** (`1,500` Gaussianas, `120` pasos) | 256 → 512 | **477.1 ms fit / 11.2 ms render** | **PSNR 36.51 dB · SSIM 0.9768** |
 
 ### Economía de Tokens y Tolerancia a Fallos: SVG crudo vs `.gax` ([Reporte completo](docs/BENCHMARK_SVG_VS_GAX.md))
 | Métrica | SVG crudo | GraphAxis `.gax` IR |
@@ -135,9 +178,12 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 
 ---
 
-## Integraciones Listas para Copiar/Pegar
+## Integraciones y Seguridad (`v1.0.1`)
 
-- **MCP (`Claude Desktop`, `Cursor`, `Smithery`):** [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
+- **9 Expert Packs integrados (`.gpack`):** `marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`.
+- **9 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs` y `search_visual_atoms`; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
+- **Nuevos endpoints REST (`FastAPI`):** `GET /v1/atoms`, `GET /v1/atoms/{atom_id}` y `POST /v1/graph/fit_2dgs` con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
+- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **103 pruebas pytest** y **5 unit tests en Rust** (0 warnings).
 - **Open WebUI:** *Admin → Settings → Images → OpenAI* apuntando a `http://127.0.0.1:8787/v1` (modelo `graphaxis`).
 - **n8n:** nodo HTTP Request `POST http://127.0.0.1:8787/v1/images/generations` con `{"demo":"02_marketing_poster","size":"864x1080","n":1}`.
 - **Ollama / `llama.cpp` / vLLM / FastAPI:** `graphaxis gen "atardecer sobre montañas" -o sunset.png --provider ollama --model qwen2.5:14b --expert illustration_landscape:1.0`.
