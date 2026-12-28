@@ -98,6 +98,12 @@ fn estimate_half_extents(n: &NodeDef) -> (f32, f32) {
             let r = param_f32(n, "r", 0.25);
             (r * n.transform.sx.abs(), r * n.transform.sy.abs())
         }
+        "sdf_ring" | "sdf_arc" => {
+            let r = param_f32(n, "r", 0.35).max(1e-4);
+            let t = param_f32(n, "thickness", 0.04).max(1e-4);
+            let ext = r + t * 0.5;
+            (ext * n.transform.sx.abs(), ext * n.transform.sy.abs())
+        }
         "gaussian2d" => (
             param_f32(n, "sx", 0.25) * 1.5 * n.transform.sx.abs(),
             param_f32(n, "sy", 0.25) * 1.5 * n.transform.sy.abs(),
@@ -243,7 +249,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
     const KNOWN_KINDS: &[&str] = &[
         "bg_grad", "sdf_circle", "sdf_box", "sdf_rbox", "sdf_capsule",
         "sdf_ellipse", "sdf_star", "sdf_polygon", "bezier", "gaussian2d",
-        "fbm_ridge", "noise_field", "text",
+        "fbm_ridge", "noise_field", "text", "sdf_ring", "sdf_arc",
     ];
 
     let mut nodes_out = Vec::with_capacity(working.nodes.len());
@@ -251,7 +257,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
         let mut node_visible = n.visible > 0.0;
         if !KNOWN_KINDS.contains(&n.kind.as_str()) {
             warnings.push(format!(
-                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text.",
+                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text, sdf_ring, sdf_arc.",
                 n.id, n.kind
             ));
             node_visible = false;
@@ -319,6 +325,32 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
             }
             "sdf_circle" => {
                 p[0] = param_f32(n, "r", 0.25).max(1e-4);
+            }
+            "sdf_ring" => {
+                p[0] = param_f32(n, "r", 0.35).max(1e-4);
+                p[1] = param_f32(n, "thickness", 0.04).max(1e-4) * 0.5;
+            }
+            "sdf_arc" => {
+                let ra = param_f32(n, "r", 0.35).max(1e-4);
+                let rb = param_f32(n, "thickness", 0.04).max(1e-4) * 0.5;
+                let start_deg = param_f32(n, "start_deg", 0.0);
+                let end_deg = param_f32(n, "end_deg", 180.0);
+                let diff = end_deg - start_deg;
+                let raw_span = diff.rem_euclid(360.0);
+                let span = if raw_span == 0.0 && diff.abs() > 1e-6 {
+                    360.0
+                } else {
+                    raw_span
+                };
+                let half_span = (span * 0.5).to_radians().clamp(1e-4, std::f32::consts::PI);
+                let mid_rad = (start_deg + span * 0.5).to_radians();
+                let rot_rad = mid_rad - std::f32::consts::FRAC_PI_2;
+                p[0] = ra;
+                p[1] = rb;
+                p[2] = rot_rad.cos();
+                p[3] = rot_rad.sin();
+                p[4] = half_span.sin();
+                p[5] = half_span.cos();
             }
             "sdf_box" => {
                 p[0] = param_f32(n, "w", 0.4).max(1e-4) * 0.5;

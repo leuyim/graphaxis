@@ -1,0 +1,1 @@
+N {{id}} z=0.4 type=sdf_ellipse tx={{tx}} ty={{ty}} rx={{rx}} ry={{ry}} fill=#010f0a mat=0 softness=0.08

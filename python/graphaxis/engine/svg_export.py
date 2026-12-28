@@ -114,6 +114,39 @@ def export_svg(scene: SceneGraph, width: int | None = None, height: int | None =
             rx = _safe_pos(p.get("rx", 0.3), 0.3) * sx * scale_px
             ry = _safe_pos(p.get("ry", 0.2), 0.2) * sy * scale_px
             body.append(f'<ellipse id="{safe_id}" cx="{cx:.1f}" cy="{cy:.1f}" rx="{rx:.1f}" ry="{ry:.1f}" fill="{fill_ref}"{op_attr}/>')
+        elif n.type == "sdf_ring":
+            r_px = _safe_pos(p.get("r", 0.35), 0.35) * min(sx, sy) * scale_px
+            sw = _safe_pos(p.get("thickness", 0.04), 0.04) * min(sx, sy) * scale_px
+            body.append(
+                f'<circle id="{safe_id}" cx="{cx:.1f}" cy="{cy:.1f}" r="{r_px:.1f}" '
+                f'fill="none" stroke="{fill_hex}" stroke-width="{sw:.1f}" stroke-opacity="{alpha:.3f}"/>'
+            )
+        elif n.type == "sdf_arc":
+            r_val = _safe_pos(p.get("r", 0.35), 0.35)
+            sw = _safe_pos(p.get("thickness", 0.04), 0.04) * min(sx, sy) * scale_px
+            start_deg = _safe_num(p.get("start_deg", 0.0), 0.0)
+            end_deg = _safe_num(p.get("end_deg", 180.0), 180.0)
+            diff = end_deg - start_deg
+            raw_span = diff % 360.0
+            span = 360.0 if (raw_span == 0.0 and abs(diff) > 1e-6) else raw_span
+            if span >= 359.9:
+                r_px = r_val * min(sx, sy) * scale_px
+                body.append(
+                    f'<circle id="{safe_id}" cx="{cx:.1f}" cy="{cy:.1f}" r="{r_px:.1f}" '
+                    f'fill="none" stroke="{fill_hex}" stroke-width="{sw:.1f}" stroke-opacity="{alpha:.3f}"/>'
+                )
+            else:
+                a0 = math.radians(start_deg + n.transform.rot_deg)
+                a1 = math.radians(start_deg + span + n.transform.rot_deg)
+                x1, y1 = to_px(tx + r_val * math.cos(a0) * sx, ty + r_val * math.sin(a0) * sy)
+                x2, y2 = to_px(tx + r_val * math.cos(a1) * sx, ty + r_val * math.sin(a1) * sy)
+                rx_px = r_val * sx * scale_px
+                ry_px = r_val * sy * scale_px
+                large_arc = 1 if span > 180.0 else 0
+                body.append(
+                    f'<path id="{safe_id}" d="M {x1:.1f} {y1:.1f} A {rx_px:.1f} {ry_px:.1f} 0 {large_arc} 0 {x2:.1f} {y2:.1f}" '
+                    f'fill="none" stroke="{fill_hex}" stroke-width="{sw:.1f}" stroke-linecap="round" stroke-opacity="{alpha:.3f}"/>'
+                )
         elif n.type == "sdf_capsule":
             x1, y1 = to_px(tx + _safe_num(p.get("ax", -0.2), -0.2) * sx, ty + _safe_num(p.get("ay", 0.0), 0.0) * sy)
             x2, y2 = to_px(tx + _safe_num(p.get("bx", 0.2), 0.2) * sx, ty + _safe_num(p.get("by", 0.0), 0.0) * sy)

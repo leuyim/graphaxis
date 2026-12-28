@@ -252,12 +252,32 @@ fn sd_bezier_quad(p: Vec2, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32,
     min_d - width * 0.5
 }
 
+#[inline]
+fn sd_ring(p: Vec2, r: f32, half_thick: f32) -> f32 {
+    (p.length() - r).abs() - half_thick
+}
+
+#[inline]
+fn sd_arc(p: Vec2, ra: f32, rb: f32, c_rot: f32, s_rot: f32, sc_x: f32, sc_y: f32) -> f32 {
+    let qx = (p.x * c_rot + p.y * s_rot).abs();
+    let qy = -p.x * s_rot + p.y * c_rot;
+    if sc_y * qx > sc_x * qy {
+        let dx = qx - ra * sc_x;
+        let dy = qy - ra * sc_y;
+        (dx * dx + dy * dy).sqrt() - rb
+    } else {
+        ((qx * qx + qy * qy).sqrt() - ra).abs() - rb
+    }
+}
+
 /// Returns signed distance in world-scaled Cartesian units (`< 0` inside).
 /// Returns `None` for non-SDF primitives (`bg_grad`, `gaussian2d`, `noise_field`, `text`).
 pub fn eval_sdf_world(node: &ResolvedNode, wp: Vec2) -> Option<f32> {
     let lp = world_to_local(node, wp);
     let d_local = match node.kind.as_str() {
         "sdf_circle" => lp.length() - node.p[0],
+        "sdf_ring" => sd_ring(lp, node.p[0], node.p[1]),
+        "sdf_arc" => sd_arc(lp, node.p[0], node.p[1], node.p[2], node.p[3], node.p[4], node.p[5]),
         "sdf_box" => sd_box(lp, node.p[0], node.p[1]),
         "sdf_rbox" => {
             let r = node.p[2].min(node.p[0]).min(node.p[1]);

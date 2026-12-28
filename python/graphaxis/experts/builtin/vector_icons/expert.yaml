@@ -1,0 +1,35 @@
+id: vector_icons
+version: "1.0.0"
+name: "Vector Icons, Emblems & Studio Graphics"
+description: "Crisp geometric icons, rings, arcs, sports emblems, translucent specular gloss, and grounded contact shadows."
+license: MIT
+style_dna:
+  preset: swiss_vector
+  palette_hints: ["#04150f", "#0a3a27", "#f8fafc", "#0b1220", "#38bdf8", "#eaf6ff"]
+  ambient: 0.32
+  grain: 0.006
+  vignette: 0.14
+  bloom: 0.25
+directives:
+  - "Use native sdf_ring(r,thickness) and sdf_arc(r,thickness,start_deg,end_deg) for borders, gauges, rings, and curved seams instead of csg=subtract hacks."
+  - "Always give specular gloss highlights a translucent material (opacity=0.22..0.35) so underlying lines and seams remain crisp."
+  - "Clip perimeter shapes onto circular emblems using csg=intersect csg_target=<base_circle_id>."
+  - "Prefer patch_gax (SET/MOVE/ROTATE/ADD/DEL) for iterative refinements rather than rewriting the full .gax scene."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.55
+  max_occluded_ratio: 0.25
+macros:
+  - name: glow_ring
+    file: macros/glow_ring.gax
+    description: "Clean luminous sdf_ring border around a focal circle or emblem"
+  - name: soft_gloss
+    file: macros/soft_gloss.gax
+    description: "Translucent specular sdf_ellipse highlight (never obscures underlying geometry)"
+  - name: contact_shadow
+    file: macros/contact_shadow.gax
+    description: "Grounded soft elliptical contact shadow beneath a floating icon"
+exemplars:
+  - id: studio_emblem
+    file: exemplars/studio_emblem.gax
+    tags: ["icon", "emblem", "ball", "sports", "soccer", "badge", "ring", "arc", "vector", "balon", "futbol", "logo"]

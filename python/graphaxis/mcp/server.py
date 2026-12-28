@@ -318,7 +318,29 @@ class GraphAxisMCPServer:
         if name == "list_and_stack_experts":
             specs = args.get("specs")
             if specs:
-                stacked = stack_experts(list(specs), self.registry)
+                try:
+                    stacked = stack_experts(list(specs), self.registry)
+                except KeyError as exc:
+                    listing = [
+                        {"id": e.manifest.id, "name": e.manifest.name, "macros": sorted(e.macros.keys()), "exemplars": sorted(e.exemplars.keys())}
+                        for e in self.registry.list_experts()
+                    ]
+                    return {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "warning": str(exc),
+                                        "available_experts": listing,
+                                        "syntax_reference": gax_syntax_reference(),
+                                    },
+                                    indent=2,
+                                ),
+                            }
+                        ],
+                        "isError": True,
+                    }
                 ctx = stacked.build_llm_context(str(args.get("prompt", "")), memory_store=self.store)
                 ctx = f"{ctx}\n\n{gax_syntax_reference()}"
                 return {"content": [{"type": "text", "text": ctx}], "isError": False}

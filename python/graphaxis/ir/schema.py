@@ -24,6 +24,8 @@ KNOWN_PRIMITIVES = {
     "sdf_ellipse",
     "sdf_star",
     "sdf_polygon",
+    "sdf_ring",
+    "sdf_arc",
     "bezier",
     "gaussian2d",
     "fbm_ridge",
@@ -40,12 +42,14 @@ def gax_syntax_reference() -> str:
         "M 0:rough=,metal=,elev=,opacity=,bevel= | "
         "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
         "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= softness=\n"
-        "Primitives (13): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_box(w,h), "
-        "sdf_rbox(w,h,corner), sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), "
-        "sdf_star(r,inner,points), sdf_polygon(points=[[x,y],...]), "
-        "bezier(ax,ay,bx,by,cx,cy,width), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
+        "Primitives (15): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_ring(r,thickness), "
+        "sdf_arc(r,thickness,start_deg,end_deg), sdf_box(w,h), sdf_rbox(w,h,corner), "
+        "sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), sdf_star(r,inner,points), "
+        "sdf_polygon(points=[[x,y],...]), bezier(ax,ay,bx,by,cx,cy,width), "
+        "gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
         "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, "
-        "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=."
+        "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=.\n"
+        "Refinements: prefer patch_gax (SET/MOVE/ROTATE/ADD/DEL) for small tweaks over rewriting the full scene."
     )
 
 

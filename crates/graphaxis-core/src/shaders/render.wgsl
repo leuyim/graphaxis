@@ -271,9 +271,23 @@ fn sd_bezier_quad(p: vec2<f32>, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy:
     return min_d - w * 0.5;
 }
 
+fn sd_ring(p: vec2<f32>, r: f32, half_thick: f32) -> f32 {
+    return abs(length(p) - r) - half_thick;
+}
+
+fn sd_arc(p: vec2<f32>, ra: f32, rb: f32, c_rot: f32, s_rot: f32, sc_x: f32, sc_y: f32) -> f32 {
+    let qx = abs(p.x * c_rot + p.y * s_rot);
+    let qy = -p.x * s_rot + p.y * c_rot;
+    if (sc_y * qx > sc_x * qy) {
+        return length(vec2<f32>(qx - ra * sc_x, qy - ra * sc_y)) - rb;
+    }
+    return abs(length(vec2<f32>(qx, qy)) - ra) - rb;
+}
+
 // kind IDs:
 // 0=bg_grad, 1=sdf_circle, 2=sdf_box, 3=sdf_rbox, 4=sdf_capsule, 5=sdf_ellipse,
-// 6=sdf_star, 7=sdf_polygon, 8=bezier, 9=gaussian2d, 10=fbm_ridge, 11=noise_field, 12=text
+// 6=sdf_star, 7=sdf_polygon, 8=bezier, 9=gaussian2d, 10=fbm_ridge, 11=noise_field,
+// 12=text, 13=sdf_ring, 14=sdf_arc
 fn eval_sdf_world(n: GpuNode, wp: vec2<f32>) -> f32 {
     let kind = u32(n.nmeta.x + 0.5);
     let lp = to_local(n, wp);
@@ -298,6 +312,10 @@ fn eval_sdf_world(n: GpuNode, wp: vec2<f32>) -> f32 {
     } else if (kind == 10u) {
         let h = n.p0.x + (fbm1d(lp.x * n.p0.z + n.p1.x * 0.13, u32(n.p0.w + 0.5), n.p1.x, n.p1.y > 0.5) - 0.5) * 2.0 * n.p0.y;
         d = max(lp.y - h, n.p1.z - lp.y);
+    } else if (kind == 13u) {
+        d = sd_ring(lp, n.p0.x, n.p0.y);
+    } else if (kind == 14u) {
+        d = sd_arc(lp, n.p0.x, n.p0.y, n.p0.z, n.p0.w, n.p1.x, n.p1.y);
     }
     return d * n.inv0.w;
 }

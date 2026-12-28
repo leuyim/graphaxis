@@ -202,6 +202,8 @@ fn kind_to_id(kind: &str) -> u32 {
         "fbm_ridge" => 10,
         "noise_field" => 11,
         "text" => 12,
+        "sdf_ring" => 13,
+        "sdf_arc" => 14,
         _ => 12,
     }
 }

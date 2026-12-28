@@ -1,0 +1,12 @@
+META title="Studio Emblem Vector Icon" width=768 height=768 style=swiss_vector seed=7 ambient=0.32 grain=0.006 vignette=0.14 bloom=0.25 background=#04150f
+P 0:#0a3a27 1:#f8fafc 2:#c3d3e0 3:#0b1220 4:#38bdf8 5:#eaf6ff
+M 0:rough=0.9,metal=0,elev=0,emissive=0,opacity=1,bevel=0 1:rough=0.32,metal=0.05,elev=0.24,emissive=0,opacity=1,bevel=0.03 2:rough=0.25,metal=0,elev=0,emissive=0.08,opacity=0.26,bevel=0 3:rough=0.2,metal=0.15,elev=0.12,emissive=0.22,opacity=1,bevel=0.02
+L 0:x=-0.4,y=0.7,z=1.2,color=5,intensity=1.05,radius=2.2,kind=directional
+N bg z=0 type=bg_grad fill=0 fill2=#02100b angle=-90 mat=0
+N shadow z=0.4 type=sdf_ellipse ty=-0.52 rx=0.46 ry=0.07 fill=#010f0a mat=0 softness=0.08
+N base z=1 type=sdf_circle ty=0.06 r=0.44 fill=1 fill2=2 angle=-70 mat=1 softness=0.01
+N core z=2 type=sdf_polygon ty=0.06 fill=3 mat=1 softness=0.005 points=[[0.0,0.16],[0.152,0.049],[0.094,-0.13],[-0.094,-0.13],[-0.152,0.049]]
+N border_ring z=3 type=sdf_ring ty=0.06 r=0.45 thickness=0.022 fill=4 mat=3 softness=0.004
+N gauge_arc z=3.2 type=sdf_arc ty=0.06 r=0.53 thickness=0.018 start_deg=25 end_deg=155 fill=5 mat=3 softness=0.004
+N gloss z=4 type=sdf_ellipse tx=-0.16 ty=0.28 rot=35 rx=0.15 ry=0.08 fill=#ffffff mat=2 softness=0.09
+N title z=5 type=text ty=-0.76 fill=5 content="VECTOR STUDIO" size=0.072 bold=true

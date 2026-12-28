@@ -17,6 +17,10 @@ PRIMITIVE_ALIASES: dict[str, str] = {
     "circle": "sdf_circle",
     "disc": "sdf_circle",
     "sdf_disc": "sdf_circle",
+    "ring": "sdf_ring",
+    "donut": "sdf_ring",
+    "annulus": "sdf_ring",
+    "arc": "sdf_arc",
     "box": "sdf_box",
     "rect": "sdf_box",
     "sdf_rect": "sdf_box",
@@ -180,6 +184,16 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
 
             params = n.setdefault("params", {})
             if isinstance(params, dict):
+                if ntype in ("sdf_ring", "sdf_arc"):
+                    for tk in ("stroke", "stroke_width", "width", "thick", "t"):
+                        if tk in params and "thickness" not in params:
+                            params["thickness"] = params.pop(tk)
+                            warnings.append(f"Mapped alias '{tk}' -> 'thickness' on '{n.get('id')}'.")
+                    if ntype == "sdf_arc":
+                        for old_a, new_a in (("start", "start_deg"), ("end", "end_deg")):
+                            if old_a in params and new_a not in params:
+                                params[new_a] = params.pop(old_a)
+                                warnings.append(f"Mapped alias '{old_a}' -> '{new_a}' on '{n.get('id')}'.")
                 for alias, canonical in PARAM_ALIASES.items():
                     if alias in params and canonical not in params:
                         if ntype == "bezier" and alias == "width":
@@ -219,7 +233,7 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                             params.setdefault(ky, py_v)
                             warnings.append(f"Unpacked '{p_key}' -> '{kx},{ky}' on '{n.get('id')}'.")
                 # Clamp negative geometric sizes safely
-                for pos_key in ("r", "w", "h", "rx", "ry"):
+                for pos_key in ("r", "w", "h", "rx", "ry", "thickness"):
                     if pos_key in params and isinstance(params[pos_key], (int, float)) and params[pos_key] <= 0:
                         old_v = params[pos_key]
                         params[pos_key] = abs(float(old_v)) if old_v != 0 else 0.05

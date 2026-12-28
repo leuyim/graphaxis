@@ -134,6 +134,26 @@ def _find_occluders(node: Any, result: RenderResult) -> list[str]:
             samples.extend([(mid_x, mid_y), (ax, ay), (cx_b, cy_b)])
         except (TypeError, ValueError):
             samples.append((cx, cy))
+    elif node.type == "sdf_ring":
+        try:
+            r = abs(float(p.get("r", 0.35)))
+            samples = [(cx + r, cy), (cx - r, cy), (cx, cy + r), (cx, cy - r)]
+        except (TypeError, ValueError):
+            samples.append((cx, cy))
+    elif node.type == "sdf_arc":
+        try:
+            r = abs(float(p.get("r", 0.35)))
+            start_deg = float(p.get("start_deg", 0.0))
+            end_deg = float(p.get("end_deg", 180.0))
+            rot_deg = float(node.transform.rot_deg)
+            diff = end_deg - start_deg
+            raw_span = diff % 360.0
+            span = 360.0 if (raw_span == 0.0 and abs(diff) > 1e-6) else raw_span
+            for ang_deg in (start_deg + rot_deg, start_deg + span * 0.5 + rot_deg, start_deg + span + rot_deg):
+                rad = math.radians(ang_deg)
+                samples.append((cx + r * math.cos(rad), cy + r * math.sin(rad)))
+        except (TypeError, ValueError):
+            samples.append((cx, cy))
     elif node.type == "sdf_polygon" and isinstance(p.get("points"), list) and p["points"]:
         pts: list[tuple[float, float]] = []
         for item in p["points"]:
@@ -217,7 +237,7 @@ def analyze_render(result: RenderResult) -> AuditReport:
         bb, cent, edge = _bbox_cartesian(mb, w, h)
         na.bbox_cartesian = bb
         # Mark out_of_bounds only for discrete non-horizon foreground shapes
-        if node.type in ("sdf_circle", "sdf_rbox", "sdf_star", "text") and edge:
+        if node.type in ("sdf_circle", "sdf_rbox", "sdf_star", "sdf_ring", "sdf_arc", "text") and edge:
             na.out_of_bounds = True
         if node.type not in ("noise_field", "fbm_ridge"):
             items.append((na.node_id, bb, cent, node.z))

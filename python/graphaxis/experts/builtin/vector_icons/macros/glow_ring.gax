@@ -1,0 +1,1 @@
+N {{id}} z={{z}} type=sdf_ring tx={{tx}} ty={{ty}} r={{r}} thickness={{thickness}} fill={{color}} mat=3 softness=0.004

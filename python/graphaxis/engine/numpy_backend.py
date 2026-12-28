@@ -167,6 +167,11 @@ def _estimate_half_extents(n: NodeDef) -> tuple[float, float]:
     if n.type == "sdf_star":
         r = float(p.get("r", 0.25))
         return abs(r * t.sx), abs(r * t.sy)
+    if n.type in ("sdf_ring", "sdf_arc"):
+        r = max(float(p.get("r", 0.35)), 1e-4)
+        thick = max(float(p.get("thickness", 0.04)), 1e-4)
+        ext = r + thick * 0.5
+        return abs(ext * t.sx), abs(ext * t.sy)
     if n.type == "gaussian2d":
         return abs(float(p.get("sx", 0.25)) * 1.5 * t.sx), abs(float(p.get("sy", 0.25)) * 1.5 * t.sy)
     if n.type == "text":
@@ -275,6 +280,28 @@ def _eval_sdf_world(
     t = node.type
     if t == "sdf_circle":
         d = np.hypot(lx, ly) - max(float(p.get("r", 0.25)), 1e-4)
+    elif t == "sdf_ring":
+        ra = max(float(p.get("r", 0.35)), 1e-4)
+        rb = max(float(p.get("thickness", 0.04)), 1e-4) * 0.5
+        d = np.abs(np.hypot(lx, ly) - ra) - rb
+    elif t == "sdf_arc":
+        ra = max(float(p.get("r", 0.35)), 1e-4)
+        rb = max(float(p.get("thickness", 0.04)), 1e-4) * 0.5
+        start_deg = float(p.get("start_deg", 0.0))
+        end_deg = float(p.get("end_deg", 180.0))
+        diff = end_deg - start_deg
+        raw_span = diff % 360.0
+        span = 360.0 if (raw_span == 0.0 and abs(diff) > 1e-6) else raw_span
+        half_span = min(max(math.radians(span * 0.5), 1e-4), math.pi)
+        mid_rad = math.radians(start_deg + span * 0.5)
+        rot_rad = mid_rad - math.pi * 0.5
+        c_rot, s_rot = math.cos(rot_rad), math.sin(rot_rad)
+        sc_x, sc_y = math.sin(half_span), math.cos(half_span)
+        qx = np.abs(lx * c_rot + ly * s_rot)
+        qy = -lx * s_rot + ly * c_rot
+        d_cap = np.hypot(qx - ra * sc_x, qy - ra * sc_y) - rb
+        d_band = np.abs(np.hypot(qx, qy) - ra) - rb
+        d = np.where(sc_y * qx > sc_x * qy, d_cap, d_band)
     elif t == "sdf_box":
         d = _sd_box(lx, ly, max(float(p.get("w", 0.4)), 1e-4) * 0.5, max(float(p.get("h", 0.25)), 1e-4) * 0.5)
     elif t == "sdf_rbox":
