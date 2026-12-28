@@ -11,7 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/leuyim/graphaxis)](https://github.com/leuyim/graphaxis/releases)
 [![Made by Dim Works](https://img.shields.io/badge/Made%20by-Dim%20Works-0ea5e9.svg)](https://www.dimworks.org)
 
-**[Español](README.es.md)** · [IR Spec](spec/GRAPH_IR_v1.md) · [Expert Pack Spec](spec/EXPERT_PACK_v1.md) · [Security](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [MCP Directories](docs/MCP_DIRECTORIES.md)
+**[Español](README.es.md)** · [IR Spec](spec/GRAPH_IR_v1.md) · [Expert Pack Spec](spec/EXPERT_PACK_v1.md) · [SVG vs `.gax` Benchmark](docs/BENCHMARK_SVG_VS_GAX.md) · [Security](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [MCP Directories](docs/MCP_DIRECTORIES.md)
 
 GraphAxis gives **any LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, FastAPI gateways, OpenAI) a deterministic **normalized centered Cartesian canvas** (`x, y ∈ [-1, 1]`, depth `z ∈ [0, 1]`) backed by a fast **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + NumPy fallback** engine. Instead of running heavy 12–24 GB diffusion models, LLMs emit compact mathematical graphs (`.gax`) or differential `PATCH` commands that render in **~2–6 ms on GPU** while outputting **RGB, Depth, Normals, Masks, SVG, and live Timelapse GIFs**.
 
@@ -74,6 +74,16 @@ Measured on **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + 24-thread C
 
 > Zero CUDA, zero PyTorch, zero Docker required. `graphaxis` automatically selects `rust-wgpu` → `rust-cpu` → `python-numpy` and supports `--device auto|gpu|cpu|npu` (`npu` routes auxiliary ONNX ML workloads while rendering stays on GPU/CPU).
 
+### Token Economy & Fault Tolerance: Raw SVG vs `.gax` IR ([Full Report](docs/BENCHMARK_SVG_VS_GAX.md))
+| Metric | Raw SVG | GraphAxis `.gax` IR |
+| :--- | :---: | :---: |
+| **Average tokens (5 canonical scenes)** | baseline | **32.7% fewer tokens** (up to **54.3%** on diagrams) |
+| **Surgical 3-line edit (`PATCH` vs full regen)** | 607 tokens | **26 tokens (95.7% fewer)** |
+| **LLM defect recovery (10 adversarial cases)** | 0% (strict XML) | **90%** (Auto-Healer) |
+| **Channels per render** | 1 (RGB) | **4 aligned (RGB + Depth + Normals + Masks)** |
+
+Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (or add `--provider ollama --model qwen2.5:14b` for live local LLM head-to-head).
+
 ---
 
 ## Honest Comparison vs FLUX / GroundingDINO / SAM
@@ -108,7 +118,7 @@ Starting with `v0.2.4`, GitHub Releases ship prebuilt `cp310-abi3` wheels (compa
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-0.2.4-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-0.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)
@@ -146,13 +156,15 @@ graphaxis gen "vertical launch banner with CTA" \
   --model my-model --expert marketing_ui:1.0 --channels --svg
 ```
 
-### Edit, Decompose, Understand & Build Expert Packs
+### Edit, Decompose, Import SVG, Understand & Build Expert Packs
 ```bash
+graphaxis svg2gax icon.svg -o icon.gax --preview icon.png
+graphaxis create-expert my_icons --name "My Icons" --from-dir ./svgs -o ./experts/my_icons
 graphaxis edit photo.png -o edited.png --recolor center:#ec4899 --bokeh foreground
 graphaxis img2graph photo.png -o scene.gax --mode hybrid --n-primitives 48 --preview recon.png
 graphaxis understand scene.gax
 graphaxis experts list
-graphaxis create-expert my_style --name "My Style" --from-dir ./refs -o ./experts/my_style
+graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 ```
 
 ---

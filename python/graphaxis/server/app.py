@@ -23,6 +23,7 @@ from .. import __version__
 from ..demos import DEMO_SCENES
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices, validate_device_name
+from ..engine.svg_import import svg_to_graph
 from ..experts import ExpertRegistry
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
@@ -137,6 +138,15 @@ class UnderstandRequest(BaseModel):
     image_b64: Optional[str] = Field(default=None, max_length=_MAX_B64_IMAGE_CHARS)
     n_regions: int = Field(default=12, ge=2, le=64)
     device: Optional[str] = Field(default=None, max_length=32)
+
+
+class SvgImportRequest(BaseModel):
+    svg: str = Field(max_length=1_048_576)
+    width: Optional[int] = Field(default=None, ge=16, le=4096)
+    height: Optional[int] = Field(default=None, ge=16, le=4096)
+    device: Optional[str] = Field(default=None, max_length=32)
+    render_preview: bool = True
+    include_channels: bool = False
 
 
 def create_app(
@@ -528,6 +538,31 @@ def create_app(
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Edit failed: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/svg2gax")
+    def v1_graph_svg2gax(req: SvgImportRequest):
+        try:
+            imp = svg_to_graph(req.svg, width=req.width, height=req.height)
+            out: dict[str, Any] = {
+                "gax": imp.gax,
+                "imported_nodes": imp.imported_nodes,
+                "source_elements": imp.source_elements,
+                "import_ms": imp.import_ms,
+                "warnings": imp.warnings,
+            }
+            if req.render_preview:
+                engine = GraphAxisEngine(device=req.device or device)
+                res = engine.render(imp.scene, width=req.width, height=req.height)
+                out["rgb_png_b64"] = _png_b64(res.rgba, "RGBA")
+                out["render_ms"] = res.audit.render_ms
+                if req.include_channels:
+                    d_u8 = (np.clip(res.depth, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+                    out["depth_png_b64"] = _png_b64(d_u8, "L")
+                    out["normals_png_b64"] = _png_b64(res.normals, "RGB")
+                    out["masks_png_b64"] = _png_b64(colorize_masks(res.masks), "RGB")
+            return out
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"svg2gax error: {sanitize_error_message(exc)}") from exc
 
     @app.get("/v1/memory/search")
     def v1_memory_search(q: str, limit: int = 3, min_score: float = 0.35):

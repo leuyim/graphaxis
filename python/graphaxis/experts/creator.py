@@ -124,3 +124,102 @@ def create_expert_from_images(
     }
     (root / "expert.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
     return load_expert_dir(root)
+
+
+def create_expert_from_svgs(
+    expert_id: str,
+    name: str,
+    svg_paths: list[str | Path],
+    out_dir: str | Path,
+    *,
+    description: str = "",
+    preset: str = "swiss_vector",
+    device: str = "auto",
+    memory_store: Optional[GraphMemoryStore] = None,
+) -> LoadedExpert:
+    """Build a `.gpack` Expert Pack (exemplars + reusable macros) directly from SVG files."""
+    if not _EXPERT_ID_RE.match(expert_id or ""):
+        raise ValueError(f"Invalid expert_id '{expert_id}': must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{{0,63}}$.")
+    if not svg_paths:
+        raise ValueError("Provide at least one SVG file path.")
+
+    from ..engine.svg_import import import_svg_file, svg_to_macro_gax
+
+    root = Path(out_dir).resolve()
+    ex_dir = root / "exemplars"
+    mac_dir = root / "macros"
+    ex_dir.mkdir(parents=True, exist_ok=True)
+    mac_dir.mkdir(parents=True, exist_ok=True)
+
+    palette_hints: list[str] = []
+    exemplar_refs: list[dict[str, object]] = []
+    macro_refs: list[dict[str, object]] = []
+    used_ids: set[str] = set()
+
+    for idx, p in enumerate(svg_paths):
+        sp = Path(p)
+        imp = import_svg_file(sp, width=512, height=512)
+        for n in imp.scene.nodes:
+            if n.fill and n.fill.startswith("#") and n.fill not in palette_hints:
+                palette_hints.append(n.fill)
+
+        raw_stem = _EX_ID_SANITIZE_RE.sub("_", sp.stem.lower()).strip("_-")
+        item_id = raw_stem[:48] if raw_stem else f"svg_{idx:02d}"
+        if item_id in used_ids:
+            item_id = f"{item_id}_{idx:02d}"
+        used_ids.add(item_id)
+
+        ex_file = f"exemplars/{item_id}.gax"
+        ex_path = (root / ex_file).resolve()
+        if not ex_path.is_relative_to(ex_dir.resolve()):
+            raise ValueError(f"Sanitized exemplar path escapes directory: {ex_file}")
+        ex_path.write_text(imp.gax, encoding="utf-8")
+        exemplar_refs.append({"id": item_id, "file": ex_file, "tags": [expert_id, "svg", item_id]})
+
+        mac_file = f"macros/{item_id}.gax"
+        mac_path = (root / mac_file).resolve()
+        if not mac_path.is_relative_to(mac_dir.resolve()):
+            raise ValueError(f"Sanitized macro path escapes directory: {mac_file}")
+        mac_txt = svg_to_macro_gax(sp.read_text(encoding="utf-8"), prefix=item_id)
+        mac_path.write_text(mac_txt, encoding="utf-8")
+        macro_refs.append({"name": item_id, "file": mac_file, "description": f"Imported SVG icon '{item_id}'"})
+
+        if memory_store is not None:
+            memory_store.index_scene(
+                imp.scene,
+                point_id=f"{expert_id}:{item_id}",
+                prompt=f"{name} {description} svg icon {item_id}",
+                tags=[expert_id, "svg", item_id],
+                expert_id=expert_id,
+                verified=True,
+            )
+
+    manifest = {
+        "id": expert_id,
+        "version": "1.0.0",
+        "name": name,
+        "description": description or f"Vector Expert Pack imported from {len(svg_paths)} SVG file(s).",
+        "license": "MIT",
+        "style_dna": {
+            "preset": preset,
+            "palette_hints": palette_hints[:8],
+            "ambient": 0.45,
+            "grain": 0.0,
+            "vignette": 0.0,
+            "bloom": 0.0,
+        },
+        "directives": [
+            f"Reuse imported SVG vector macros from '{name}' for crisp icons and diagrams.",
+            "Keep centered Cartesian framing within [-1, 1] with high contrast.",
+        ],
+        "verification": {
+            "min_contrast_ratio": 3.5,
+            "min_entropy": 0.3,
+            "max_occluded_ratio": 0.4,
+        },
+        "macros": macro_refs,
+        "exemplars": exemplar_refs,
+    }
+    (root / "expert.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    _ = device
+    return load_expert_dir(root)

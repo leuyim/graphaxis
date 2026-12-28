@@ -1,5 +1,5 @@
 from .contracts import ExpertManifest, ExpertStackEntry, ExpertVerificationRules
-from .creator import create_expert_from_images
+from .creator import create_expert_from_images, create_expert_from_svgs
 from .loader import (
     ExpertRegistry,
     LoadedExpert,
@@ -24,4 +24,5 @@ __all__ = [
     "expand_macro",
     "apply_style_dna",
     "create_expert_from_images",
+    "create_expert_from_svgs",
 ]

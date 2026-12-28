@@ -13,7 +13,8 @@ from PIL import Image
 from .demos import DEMO_SCENES
 from .edit import EditOp, HybridImageEditor
 from .engine.router import GraphAxisEngine, probe_devices
-from .experts import ExpertRegistry, create_expert_from_images, stack_experts
+from .engine.svg_import import import_svg_file, svg_to_macro_gax
+from .experts import ExpertRegistry, create_expert_from_images, create_expert_from_svgs, stack_experts
 from .img2graph import image_to_graph
 from .ir.parser import load_scene, scene_to_gax
 from .llm import AgenticGraphGenerator, LLMClient, LLMConfig
@@ -328,25 +329,90 @@ def cmd_experts(args: argparse.Namespace) -> int:
 
 def cmd_create_expert(args: argparse.Namespace) -> int:
     src = Path(args.from_dir)
+    svgs = sorted(p for p in src.iterdir() if p.suffix.lower() == ".svg")
     imgs = sorted(p for p in src.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
-    if not imgs:
-        print(f"No images found in {src}", file=sys.stderr)
+    if not svgs and not imgs:
+        print(f"No images or SVG files found in {src}", file=sys.stderr)
         return 1
     store = GraphMemoryStore(path=args.memory_path) if args.memory_path else None
-    pack = create_expert_from_images(
-        args.id,
-        args.name,
-        imgs,
-        args.output,
-        mode=args.mode,
-        n_primitives=args.n_primitives,
-        description=args.description,
-        device=args.device,
-        memory_store=store,
-    )
+    if svgs and not imgs:
+        pack = create_expert_from_svgs(
+            args.id,
+            args.name,
+            svgs,
+            args.output,
+            description=args.description,
+            device=args.device,
+            memory_store=store,
+        )
+    else:
+        pack = create_expert_from_images(
+            args.id,
+            args.name,
+            imgs,
+            args.output,
+            mode=args.mode,
+            n_primitives=args.n_primitives,
+            description=args.description,
+            device=args.device,
+            memory_store=store,
+        )
     if store is not None:
         store.close()
-    print(f"Created Expert Pack '{pack.manifest.id}' at {pack.root_dir} ({len(pack.exemplars)} exemplars)")
+    print(f"Created Expert Pack '{pack.manifest.id}' at {pack.root_dir} ({len(pack.exemplars)} exemplars, {len(pack.macros)} macros)")
+    return 0
+
+
+def cmd_svg2gax(args: argparse.Namespace) -> int:
+    in_path = Path(args.input)
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if args.macro:
+        macro = svg_to_macro_gax(in_path.read_text(encoding="utf-8"), prefix=in_path.stem)
+        out.write_text(macro, encoding="utf-8")
+        print(f"Imported SVG macro {in_path} -> {out}")
+        return 0
+    imp = import_svg_file(in_path, width=args.width, height=args.height)
+    if out.suffix.lower() == ".json":
+        out.write_text(imp.scene.model_dump_json(indent=2), encoding="utf-8")
+    else:
+        out.write_text(imp.gax, encoding="utf-8")
+    if args.preview:
+        eng = GraphAxisEngine(device=args.device)
+        res = eng.render(imp.scene, width=args.width, height=args.height)
+        res.save_outputs(args.preview, save_audit=False)
+    print(
+        f"Imported {in_path} -> {out} ({imp.imported_nodes} nodes from {imp.source_elements} SVG elements) in {imp.import_ms:.1f} ms"
+    )
+    for w in imp.warnings:
+        print(f"  warn: {w}")
+    return 0
+
+
+def cmd_bench_ir(args: argparse.Namespace) -> int:
+    from .benchmarks import format_markdown_report, report_to_json, run_svg_vs_gax_benchmark
+
+    llm_cfg = None
+    if args.provider and args.model:
+        llm_cfg = LLMConfig(
+            provider=args.provider,
+            base_url=args.base_url or ("http://127.0.0.1:11434" if args.provider == "ollama" else "http://127.0.0.1:11434/v1"),
+            model=args.model,
+            api_key=args.api_key,
+        )
+    rep = run_svg_vs_gax_benchmark(llm_config=llm_cfg)
+    md = format_markdown_report(rep)
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(md, encoding="utf-8")
+        print(f"Wrote benchmark report to {out_p}")
+    else:
+        print(md)
+    if args.json_out:
+        jp = Path(args.json_out)
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text(report_to_json(rep), encoding="utf-8")
     return 0
 
 
@@ -598,6 +664,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--qdrant-url", default=None)
     p_mcp.add_argument("--experts-dir", default=None)
     p_mcp.set_defaults(func=cmd_mcp)
+
+    p_svg = sub.add_parser("svg2gax", help="Import an external SVG file into GraphAxis .gax IR or macro")
+    p_svg.add_argument("input")
+    p_svg.add_argument("-o", "--output", required=True)
+    p_svg.add_argument("--width", type=int, default=None)
+    p_svg.add_argument("--height", type=int, default=None)
+    p_svg.add_argument("--preview", default=None)
+    p_svg.add_argument("--macro", action="store_true", help="Emit a reusable .gpack macro snippet")
+    p_svg.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_svg.set_defaults(func=cmd_svg2gax)
+
+    p_bir = sub.add_parser("bench-ir", help="Run reproducible benchmark: Raw SVG vs GraphAxis .gax IR")
+    p_bir.add_argument("--out", default=None, help="Output Markdown report path")
+    p_bir.add_argument("--json-out", default=None, help="Optional JSON metrics path")
+    p_bir.add_argument("--provider", default=None, choices=["openai-compatible", "ollama"])
+    p_bir.add_argument("--base-url", default=None)
+    p_bir.add_argument("--model", default=None)
+    p_bir.add_argument("--api-key", default=None)
+    p_bir.set_defaults(func=cmd_bench_ir)
     return p
 
 

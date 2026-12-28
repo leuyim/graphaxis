@@ -31,7 +31,7 @@ def test_mcp_protocol_and_all_tools() -> None:
 
     tools = srv.handle_request({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})["result"]["tools"]
     names = {t["name"] for t in tools}
-    assert {"render_graph", "patch_graph", "understand_image", "img2graph", "edit_image", "list_and_stack_experts"} == names
+    assert {"render_graph", "patch_graph", "understand_image", "img2graph", "edit_image", "list_and_stack_experts", "svg_to_gax"} == names
 
     r_ren = srv.handle_request(
         {

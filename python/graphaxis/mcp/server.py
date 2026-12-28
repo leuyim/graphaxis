@@ -15,6 +15,7 @@ from PIL import Image, UnidentifiedImageError
 from .. import __version__
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine
+from ..engine.svg_import import svg_to_graph
 from ..experts import ExpertRegistry, stack_experts
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
@@ -114,6 +115,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "specs": {"type": "array", "items": {"type": "string"}},
                 "prompt": {"type": "string", "default": ""},
             },
+        },
+    },
+    {
+        "name": "svg_to_gax",
+        "description": "Import an external SVG vector file into a compact Cartesian `.gax` scene graph (XXE-safe).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "svg": {"type": "string"},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+                "render_preview": {"type": "boolean", "default": True},
+            },
+            "required": ["svg"],
         },
     },
 ]
@@ -298,6 +313,26 @@ class GraphAxisMCPServer:
                 for e in self.registry.list_experts()
             ]
             return {"content": [{"type": "text", "text": json.dumps(listing, indent=2)}], "isError": False}
+
+        if name == "svg_to_gax":
+            svg_raw = args.get("svg")
+            if not isinstance(svg_raw, str) or not svg_raw.strip():
+                raise InvalidParamsError("Tool 'svg_to_gax' requires non-empty string parameter 'svg'.")
+            w = _safe_int_param(args.get("width"), "width", 512, 16, 4096)
+            h = _safe_int_param(args.get("height"), "height", 512, 16, 4096)
+            imp = svg_to_graph(svg_raw, width=w, height=h)
+            payload: dict[str, Any] = {
+                "gax": imp.gax,
+                "imported_nodes": imp.imported_nodes,
+                "source_elements": imp.source_elements,
+                "import_ms": imp.import_ms,
+                "warnings": imp.warnings,
+            }
+            content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+            if bool(args.get("render_preview", True)):
+                res = self.engine.render(imp.scene, width=w, height=h)
+                content.append({"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"})
+            return {"content": content, "isError": False}
 
         raise UnknownToolError(f"Unknown tool '{name}'.")
 

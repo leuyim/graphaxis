@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-__version__ = "0.2.4"
+__version__ = "0.3.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
 from .ir.patch import apply_patch
 from .ir.schema import SceneGraph
 from .engine.router import GraphAxisEngine, RenderResult
+from .engine.svg_import import SvgImportResult, import_svg_file, svg_to_graph, svg_to_macro_gax
 from .img2graph import (
     DecomposeResult,
     RegionInfo,
@@ -39,6 +40,7 @@ from .experts import (
     StackedExpertContext,
     apply_style_dna,
     create_expert_from_images,
+    create_expert_from_svgs,
     expand_macro,
     stack_experts,
 )
@@ -81,6 +83,11 @@ __all__ = [
     "expand_macro",
     "apply_style_dna",
     "create_expert_from_images",
+    "create_expert_from_svgs",
+    "SvgImportResult",
+    "svg_to_graph",
+    "import_svg_file",
+    "svg_to_macro_gax",
     "LLMConfig",
     "LLMClient",
     "AgenticGraphGenerator",

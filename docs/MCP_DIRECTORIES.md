@@ -14,7 +14,7 @@ Add under **Design / Graphics / Multimedia**:
 
 ## 3. `modelcontextprotocol/servers` (Community Servers)
 ```markdown
-- **[GraphAxis](https://github.com/leuyim/graphaxis)** by [Dim Works](https://www.dimworks.org) - Deterministic Cartesian scene-graph renderer (`render_graph`, `patch_graph`, `understand_image`, `img2graph`, `edit_image`, `list_and_stack_experts`) powered by Rust + wgpu Vulkan / Rayon CPU.
+- **[GraphAxis](https://github.com/leuyim/graphaxis)** by [Dim Works](https://www.dimworks.org) - Deterministic Cartesian scene-graph renderer (`render_graph`, `patch_graph`, `understand_image`, `img2graph`, `svg_to_gax`, `edit_image`, `list_and_stack_experts`) powered by Rust + wgpu Vulkan / Rayon CPU.
 ```
 
 ## 4. MCP Tools Exposed
@@ -26,3 +26,4 @@ Add under **Design / Graphics / Multimedia**:
 | `img2graph` | Decompose raster image into editable `.gax` with `SSIM/PSNR/Delta-E` |
 | `edit_image` | Non-destructive OKLCH recolor, bokeh, harmonic inpaint, warp & overlays |
 | `list_and_stack_experts` | List or stack training-free `.gpack` Expert Packs with Qdrant RAG |
+| `svg_to_gax` | Import external SVG icons/vectors into compact `.gax` IR (XXE-safe) |

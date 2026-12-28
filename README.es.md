@@ -11,7 +11,7 @@
 [![Release](https://img.shields.io/github/v/release/leuyim/graphaxis)](https://github.com/leuyim/graphaxis/releases)
 [![Made by Dim Works](https://img.shields.io/badge/Made%20by-Dim%20Works-0ea5e9.svg)](https://www.dimworks.org)
 
-**[English](README.md)** · [Especificación IR](spec/GRAPH_IR_v1.md) · [Especificación Expert Packs](spec/EXPERT_PACK_v1.md) · [Seguridad](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [Directorios MCP](docs/MCP_DIRECTORIES.md)
+**[English](README.md)** · [Especificación IR](spec/GRAPH_IR_v1.md) · [Especificación Expert Packs](spec/EXPERT_PACK_v1.md) · [Benchmark SVG vs `.gax`](docs/BENCHMARK_SVG_VS_GAX.md) · [Seguridad](SECURITY.md) · [HF Spaces](docs/HUGGINGFACE_SPACES.md) · [Directorios MCP](docs/MCP_DIRECTORIES.md)
 
 GraphAxis le da a **cualquier LLM** (Ollama, `llama.cpp`, vLLM, LM Studio, gateways FastAPI, OpenAI) un **lienzo cartesiano normalizado y centrado** (`x, y ∈ [-1, 1]`, profundidad `z ∈ [0, 1]`) respaldado por **Rust (`wgpu` Vulkan/WebGPU + Rayon CPU SIMD) + fallback NumPy**. En lugar de modelos de difusión de 12–24 GB, el LLM emite grafos matemáticos compactos (`.gax`) o parches diferenciales (`PATCH`) que renderizan en **~2–6 ms en GPU** produciendo **RGB, Depth, Normals, Masks, SVG y GIF Timelapse**.
 
@@ -74,6 +74,16 @@ Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hi
 
 > Sin CUDA, sin PyTorch y sin Docker obligatorio. `graphaxis` hace fallback automático `rust-wgpu` → `rust-cpu` → `python-numpy` y permite configurar `--device auto|gpu|cpu|npu`.
 
+### Economía de Tokens y Tolerancia a Fallos: SVG crudo vs `.gax` ([Reporte completo](docs/BENCHMARK_SVG_VS_GAX.md))
+| Métrica | SVG crudo | GraphAxis `.gax` IR |
+| :--- | :---: | :---: |
+| **Tokens promedio (5 escenas)** | base | **32.7% menos tokens** (hasta **54.3%** en diagramas) |
+| **Edición quirúrgica (`PATCH` vs regenerar SVG)** | 607 tokens | **26 tokens (95.7% menos)** |
+| **Recuperación ante fallos de LLM (10 casos)** | 0% (XML estricto) | **90%** (Auto-Healer) |
+| **Canales por render** | 1 (RGB) | **4 alineados (RGB + Depth + Normals + Masks)** |
+
+Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--provider ollama --model qwen2.5:14b`).
+
 ---
 
 ## Comparativa Honesta vs FLUX / GroundingDINO / SAM
@@ -94,7 +104,7 @@ Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hi
 ### Opción A — Ruedas precompiladas (`cp310-abi3`, 5 segundos)
 Desde `v0.2.4`, cada Release incluye wheels precompilados (compatibles con Python **3.10 – 3.14**) para **Linux `x86_64`**, **Linux `aarch64`**, **macOS `arm64`** y **Windows `x64`**:
 ```bash
-pip install graphaxis-0.2.4-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-0.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces
@@ -112,10 +122,13 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install maturin && pip install -e ".[qdrant,server,dev]"
 maturin develop --release
 
-# Prueba instantánea sin LLM
+# Prueba instantánea sin LLM, importar SVG y benchmark IR
 graphaxis devices
 graphaxis demo --out-dir demo_out
+graphaxis svg2gax icono.svg -o icono.gax --preview icono.png
+graphaxis create-expert mis_iconos --name "Mis Iconos" --from-dir ./svgs -o ./experts/mis_iconos
 graphaxis bench --sizes 512,1024
+graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 ```
 
 ---
