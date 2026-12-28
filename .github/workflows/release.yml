@@ -64,12 +64,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build source archive
-        env:
-          TAG: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build PEP-517 source distribution
         run: |
           mkdir -p dist
-          git archive --format=tar.gz --prefix="graphaxis-${TAG#v}/" -o "dist/graphaxis-${TAG#v}.tar.gz" HEAD
+          python -m pip install --upgrade pip maturin
+          maturin sdist --out dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -109,9 +112,12 @@ jobs:
           fi
 
       - name: Publish to PyPI (when PYPI_API_TOKEN secret is set)
-        if: env.PYPI_TOKEN != ''
         env:
           PYPI_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
         run: |
+          if [ -z "$PYPI_TOKEN" ]; then
+            echo "PYPI_API_TOKEN not configured; skipping PyPI upload."
+            exit 0
+          fi
           python -m pip install --upgrade pip twine
           twine upload --username __token__ --password "$PYPI_TOKEN" dist/*.whl dist/*.tar.gz
