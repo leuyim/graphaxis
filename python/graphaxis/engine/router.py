@@ -209,13 +209,29 @@ class GraphAxisEngine:
         warnings.extend(raw["warnings"])
         rgba, depth, masks, contrasts = composite_text_nodes(scene, raw["rgba"], raw["depth"], raw["masks"])
 
+        csg_targets = {
+            n.csg.target
+            for n in scene.nodes
+            if n.visible > 0.0 and n.csg and n.csg.target and n.csg.op in ("smooth_union", "smin", "subtract", "diff", "intersect", "union")
+        }
+
         counts = [int(np.sum(masks == (i + 1))) for i in range(len(scene.nodes))]
         node_audits: list[NodeAudit] = []
         visible_n = 0
         occluded_n = 0
         for i, n in enumerate(scene.nodes):
             px_count = counts[i]
-            is_occ = n.visible > 0.0 and px_count == 0 and n.type != "bg_grad"
+            mat = scene.materials[n.material] if (n.material is not None and 0 <= n.material < len(scene.materials)) else None
+            mat_opacity = mat.opacity if mat is not None else 1.0
+            is_soft_ambient = n.type == "gaussian2d" and mat_opacity <= 0.4
+            is_csg_consumed = n.id in csg_targets
+            is_occ = (
+                n.visible > 0.0
+                and px_count == 0
+                and n.type != "bg_grad"
+                and not is_csg_consumed
+                and not is_soft_ambient
+            )
             if n.visible > 0.0 and px_count > 0:
                 visible_n += 1
             if is_occ:

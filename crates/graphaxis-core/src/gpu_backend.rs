@@ -7,8 +7,119 @@ use crate::RenderOutput;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
+
+struct CachedGpuContext {
+    info: wgpu::AdapterInfo,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    bgl: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
+static GPU_CACHE: OnceLock<Mutex<HashMap<Option<usize>, CachedGpuContext>>> = OnceLock::new();
+
+fn build_gpu_context(gpu_index: Option<usize>) -> Result<CachedGpuContext, String> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12,
+        ..Default::default()
+    });
+    let adapters = instance.enumerate_adapters(
+        wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12,
+    );
+    if adapters.is_empty() {
+        return Err("No Vulkan/Metal/DX12 GPU adapter available".to_string());
+    }
+
+    let adapter = if let Some(idx) = gpu_index {
+        adapters
+            .into_iter()
+            .nth(idx)
+            .ok_or_else(|| format!("GPU index {idx} out of range"))?
+    } else {
+        adapters
+            .into_iter()
+            .min_by_key(|a| match a.get_info().device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::VirtualGpu => 2,
+                wgpu::DeviceType::Other => 3,
+                wgpu::DeviceType::Cpu => 4,
+            })
+            .ok_or_else(|| "No GPU adapter found".to_string())?
+    };
+
+    let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu && gpu_index.is_none() {
+        return Err(format!(
+            "Only software adapter '{}' found; preferring rust-cpu",
+            info.name
+        ));
+    }
+
+    let (device, queue) = pollster::block_on(adapter.request_device(
+        &wgpu::DeviceDescriptor {
+            label: Some("graphaxis-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+        },
+        None,
+    ))
+    .map_err(|e| format!("Failed to request GPU device: {e}"))?;
+
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("graphaxis-wgsl"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/render.wgsl").into()),
+    });
+
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("graphaxis-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            bgl_storage(1, true),
+            bgl_storage(2, true),
+            bgl_storage(3, true),
+            bgl_storage(4, false),
+            bgl_storage(5, false),
+            bgl_storage(6, false),
+            bgl_storage(7, false),
+        ],
+    });
+
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("graphaxis-pl"),
+        bind_group_layouts: &[&bgl],
+        push_constant_ranges: &[],
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("graphaxis-pipeline"),
+        layout: Some(&pl),
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+
+    Ok(CachedGpuContext {
+        info,
+        device,
+        queue,
+        bgl,
+        pipeline,
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuAdapterInfo {
@@ -111,52 +222,20 @@ pub fn render_gpu(
     gpu_index: Option<usize>,
 ) -> Result<RenderOutput, String> {
     let start = Instant::now();
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12,
-        ..Default::default()
-    });
-    let adapters = instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12);
-    if adapters.is_empty() {
-        return Err("No Vulkan/Metal/DX12 GPU adapter available".to_string());
+    let cache = GPU_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .map_err(|_| "GPU context cache mutex poisoned".to_string())?;
+    if !guard.contains_key(&gpu_index) {
+        let ctx = build_gpu_context(gpu_index)?;
+        guard.insert(gpu_index, ctx);
     }
-
-    let adapter = if let Some(idx) = gpu_index {
-        adapters
-            .into_iter()
-            .nth(idx)
-            .ok_or_else(|| format!("GPU index {idx} out of range"))?
-    } else {
-        // Prefer discrete or integrated hardware GPU over software CPU rasterizers (llvmpipe)
-        adapters
-            .into_iter()
-            .min_by_key(|a| match a.get_info().device_type {
-                wgpu::DeviceType::DiscreteGpu => 0,
-                wgpu::DeviceType::IntegratedGpu => 1,
-                wgpu::DeviceType::VirtualGpu => 2,
-                wgpu::DeviceType::Other => 3,
-                wgpu::DeviceType::Cpu => 4,
-            })
-            .ok_or_else(|| "No GPU adapter found".to_string())?
-    };
-
-    let info = adapter.get_info();
-    if info.device_type == wgpu::DeviceType::Cpu && gpu_index.is_none() {
-        return Err(format!(
-            "Only software adapter '{}' found; preferring rust-cpu",
-            info.name
-        ));
-    }
-
-    let (device, queue) = pollster::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
-            label: Some("graphaxis-device"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-        },
-        None,
-    ))
-    .map_err(|e| format!("Failed to request GPU device: {e}"))?;
+    let ctx = guard.get(&gpu_index).ok_or_else(|| "GPU context missing".to_string())?;
+    let info = &ctx.info;
+    let device = &ctx.device;
+    let queue = &ctx.queue;
+    let bgl = &ctx.bgl;
+    let pipeline = &ctx.pipeline;
 
     let bg = resolve_background(scene);
     let lights = resolve_lights(scene);
@@ -296,37 +375,9 @@ pub fn render_gpu(
     let rb_normals = make_readback("rb_normals");
     let rb_masks = make_readback("rb_masks");
 
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("graphaxis-wgsl"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/render.wgsl").into()),
-    });
-
-    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("graphaxis-bgl"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            bgl_storage(1, true),
-            bgl_storage(2, true),
-            bgl_storage(3, true),
-            bgl_storage(4, false),
-            bgl_storage(5, false),
-            bgl_storage(6, false),
-            bgl_storage(7, false),
-        ],
-    });
-
     let bg_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("graphaxis-bg"),
-        layout: &bgl,
+        layout: bgl,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: nodes_buf.as_entire_binding() },
@@ -339,20 +390,6 @@ pub fn render_gpu(
         ],
     });
 
-    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("graphaxis-pl"),
-        bind_group_layouts: &[&bgl],
-        push_constant_ranges: &[],
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("graphaxis-pipeline"),
-        layout: Some(&pl),
-        module: &shader,
-        entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
-        cache: None,
-    });
-
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("graphaxis-encoder"),
     });
@@ -361,7 +398,7 @@ pub fn render_gpu(
             label: Some("graphaxis-pass"),
             timestamp_writes: None,
         });
-        cpass.set_pipeline(&pipeline);
+        cpass.set_pipeline(pipeline);
         cpass.set_bind_group(0, &bg_group, &[]);
         cpass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
     }

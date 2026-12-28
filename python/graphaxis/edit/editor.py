@@ -1,0 +1,249 @@
+"""Hybrid non-destructive image editor preserving untouched pixels bit-identically."""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+import numpy as np
+from PIL import Image, ImageFilter
+
+from ..engine.numpy_backend import parse_color_rgba
+from ..engine.router import GraphAxisEngine
+from ..img2graph.metrics import compute_psnr, oklch_to_rgb_array, rgb_to_oklch_array
+from ..img2graph.segmenter import SegmentationResult, segment_image, select_regions_by_query
+from ..ir.schema import SceneGraph
+from .inpaint import inpaint_harmonic_patch
+
+
+@dataclass
+class EditOp:
+    op: str  # recolor | relight | bokeh | replace_bg | inpaint | warp | overlay
+    regions: Optional[list[int]] = None
+    position: Optional[str] = None
+    color: Optional[str] = None
+    strength: float = 1.0
+    exposure: float = 0.0
+    warmth: float = 0.0
+    contrast: float = 1.0
+    blur_radius: float = 10.0
+    dx: float = 0.0
+    dy: float = 0.0
+    scale: float = 1.0
+    rot_deg: float = 0.0
+    auto_inpaint: bool = True
+    feather_px: float = 2.5
+    overlay_scene: Optional[SceneGraph | dict[str, Any] | str] = None
+    bg_scene: Optional[SceneGraph | dict[str, Any] | str] = None
+    bg_color: Optional[str] = None
+
+
+@dataclass
+class EditResult:
+    rgba: np.ndarray
+    segmentation: SegmentationResult
+    edited_mask: np.ndarray
+    untouched_preserved_ratio: float
+    psnr_untouched: float
+    edit_ms: float
+    warnings: list[str] = field(default_factory=list)
+
+
+def _feather_mask(mask_bool: np.ndarray, radius: float) -> np.ndarray:
+    if radius <= 0.2:
+        return mask_bool.astype(np.float32)
+    pil_m = Image.fromarray((mask_bool.astype(np.uint8) * 255), mode="L")
+    blurred = pil_m.filter(ImageFilter.GaussianBlur(radius=float(radius)))
+    return np.asarray(blurred, dtype=np.float32) / 255.0
+
+
+class HybridImageEditor:
+    """Applies deterministic graph + OKLCH + harmonic edits over segmented regions."""
+
+    def __init__(self, rgba: np.ndarray, *, n_regions: int = 16, segmentation: Optional[SegmentationResult] = None) -> None:
+        arr = np.asarray(rgba).copy()
+        if arr.ndim == 3 and arr.shape[2] == 3:
+            alpha = np.full(arr.shape[:2] + (1,), 255, dtype=np.uint8)
+            arr = np.concatenate([arr, alpha], axis=2)
+        self.original = arr
+        self.seg = segmentation or segment_image(arr, n_regions=n_regions)
+
+    def _resolve_mask(self, op: EditOp) -> np.ndarray:
+        if op.regions is None and op.position is None:
+            return np.zeros((self.seg.height, self.seg.width), dtype=bool)
+        rids = select_regions_by_query(
+            self.seg,
+            region_ids=op.regions,
+            position=op.position,
+        )
+        return self.seg.mask_for(rids)
+
+    def apply(self, ops: list[EditOp], *, device: str = "auto") -> EditResult:
+        start = time.perf_counter()
+        cur = self.original.copy()
+        h, w = cur.shape[:2]
+        total_edited = np.zeros((h, w), dtype=bool)
+        warnings: list[str] = []
+        engine = GraphAxisEngine(device=device)
+
+        for op in ops:
+            kind = op.op.lower()
+            if kind == "recolor":
+                mask_b = self._resolve_mask(op)
+                if not np.any(mask_b):
+                    warnings.append(f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}).")
+                    continue
+                target_rgba = parse_color_rgba(op.color or "#38bdf8", [], (0.22, 0.74, 0.97, 1.0))
+                target_ok = rgb_to_oklch_array(target_rgba[:3][None, None, :])[0, 0]
+                ok = rgb_to_oklch_array(cur[..., :3])
+                # Preserve pixel L (real shading/folds/texture), transfer C and H toward target
+                alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                new_ok = ok.copy()
+                new_ok[..., 1] = ok[..., 1] * (1.0 - alpha_m) + (target_ok[1] * 0.85 + ok[..., 1] * 0.15) * alpha_m
+                # Shortest angular interpolation for hue
+                dh = ((target_ok[2] - ok[..., 2] + 540.0) % 360.0) - 180.0
+                new_ok[..., 2] = (ok[..., 2] + dh * alpha_m) % 360.0
+                rgb_new = (np.clip(oklch_to_rgb_array(new_ok), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+                cur[..., :3] = np.where((alpha_m > 1e-3)[..., None], rgb_new, cur[..., :3])
+                total_edited |= alpha_m > 1e-3
+
+            elif kind == "relight":
+                mask_b = self._resolve_mask(op) if (op.regions is not None or op.position is not None) else np.ones((h, w), dtype=bool)
+                alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                rgb_f = cur[..., :3].astype(np.float32) / 255.0
+                gain = 2.0 ** float(op.exposure)
+                lit = (rgb_f * gain - 0.5) * float(op.contrast) + 0.5
+                warm = float(op.warmth) * 0.15
+                lit[..., 0] += warm
+                lit[..., 2] -= warm
+                lit_u8 = (np.clip(lit, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+                blend = (rgb_f * (1.0 - alpha_m[..., None]) + np.clip(lit, 0.0, 1.0) * alpha_m[..., None])
+                cur[..., :3] = np.where(
+                    (alpha_m > 1e-3)[..., None],
+                    (np.clip(blend, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8),
+                    cur[..., :3],
+                )
+                del lit_u8
+                total_edited |= alpha_m > 1e-3
+
+            elif kind == "bokeh":
+                fg_mask = self._resolve_mask(op)
+                if not np.any(fg_mask):
+                    warnings.append("bokeh: no foreground mask resolved; blurring entire frame slightly.")
+                bg_mask = ~fg_mask
+                blurred = np.asarray(
+                    Image.fromarray(cur[..., :3], mode="RGB").filter(ImageFilter.GaussianBlur(radius=float(max(0.5, op.blur_radius)))),
+                    dtype=np.float32,
+                )
+                bg_w = _feather_mask(bg_mask, op.feather_px)[..., None]
+                orig_f = cur[..., :3].astype(np.float32)
+                comp = orig_f * (1.0 - bg_w) + blurred * bg_w
+                cur[..., :3] = np.where(bg_w > 1e-3, np.clip(comp + 0.5, 0, 255).astype(np.uint8), cur[..., :3])
+                total_edited |= (bg_w[..., 0] > 1e-3)
+
+            elif kind == "replace_bg":
+                fg_mask = self._resolve_mask(op)
+                if not np.any(fg_mask):
+                    warnings.append("replace_bg skipped: no foreground region selected.")
+                    continue
+                if op.bg_scene is not None:
+                    bg_rgba = engine.render(op.bg_scene, width=w, height=h).rgba[..., :3].astype(np.float32)
+                else:
+                    col = parse_color_rgba(op.bg_color or "#0f172a", [], (0.06, 0.09, 0.16, 1.0))[:3] * 255.0
+                    bg_rgba = np.broadcast_to(col[None, None, :], (h, w, 3)).astype(np.float32)
+                fg_w = _feather_mask(fg_mask, op.feather_px)[..., None]
+                comp = bg_rgba * (1.0 - fg_w) + cur[..., :3].astype(np.float32) * fg_w
+                cur[..., :3] = np.where(fg_w < 0.999, np.clip(comp + 0.5, 0, 255).astype(np.uint8), cur[..., :3])
+                total_edited |= (fg_w[..., 0] < 0.999)
+
+            elif kind == "inpaint":
+                mask_b = self._resolve_mask(op)
+                if not np.any(mask_b):
+                    warnings.append("inpaint skipped: empty region mask.")
+                    continue
+                cur = inpaint_harmonic_patch(cur, mask_b)
+                total_edited |= mask_b
+
+            elif kind == "warp":
+                mask_b = self._resolve_mask(op)
+                if not np.any(mask_b):
+                    warnings.append("warp skipped: empty region mask.")
+                    continue
+                aspect = w / max(h, 1)
+                # Center of region in pixels
+                ys_i, xs_i = np.where(mask_b)
+                cx_px = float(xs_i.mean())
+                cy_px = float(ys_i.mean())
+                dx_px = float(op.dx) * (w / (2.0 * aspect))
+                dy_px = -float(op.dy) * (h / 2.0)
+
+                base = inpaint_harmonic_patch(cur, mask_b) if op.auto_inpaint else cur.copy()
+                fg_layer = np.zeros((h, w, 4), dtype=np.uint8)
+                fg_layer[..., :3] = cur[..., :3]
+                fg_layer[..., 3] = (_feather_mask(mask_b, op.feather_px) * 255.0 + 0.5).astype(np.uint8)
+
+                # Build inverse affine transform for PIL Image.transform
+                rad = math.radians(float(op.rot_deg))
+                inv_s = 1.0 / max(abs(float(op.scale)), 0.05)
+                c, s = math.cos(rad) * inv_s, math.sin(rad) * inv_s
+                tx_c = cx_px + dx_px
+                ty_c = cy_px + dy_px
+                # Map destination (x, y) -> source (u, v)
+                a, b_c = c, s
+                d, e = -s, c
+                c_off = cx_px - a * tx_c - b_c * ty_c
+                f_off = cy_px - d * tx_c - e * ty_c
+                warped = Image.fromarray(fg_layer, mode="RGBA").transform(
+                    (w, h),
+                    Image.Transform.AFFINE,
+                    (a, b_c, c_off, d, e, f_off),
+                    resample=Image.Resampling.BILINEAR,
+                )
+                comp = Image.alpha_composite(Image.fromarray(base, mode="RGBA"), warped)
+                cur = np.asarray(comp, dtype=np.uint8).copy()
+                warped_alpha = np.asarray(warped)[..., 3] > 2
+                total_edited |= mask_b | warped_alpha
+
+            elif kind == "overlay":
+                if op.overlay_scene is None:
+                    warnings.append("overlay skipped: missing overlay_scene.")
+                    continue
+                res_ov = engine.render(op.overlay_scene, width=w, height=h)
+                # Keep only pixels touched by overlay nodes (mask > 0) for clean transparent compositing
+                ov_arr = res_ov.rgba.copy()
+                ov_hit = res_ov.masks > 0
+                # Preserve anti-aliased text/shape alpha only where overlay drew
+                ov_arr[..., 3] = np.where(ov_hit, 255, 0).astype(np.uint8)
+                base_pil = Image.fromarray(cur, mode="RGBA")
+                ov_pil = Image.fromarray(ov_arr, mode="RGBA")
+                cur = np.asarray(Image.alpha_composite(base_pil, ov_pil), dtype=np.uint8).copy()
+                total_edited |= ov_hit
+                if res_ov.audit.contrast_min is not None and res_ov.audit.contrast_min < 4.5:
+                    warnings.append(f"overlay low text contrast: {res_ov.audit.contrast_min:.2f}")
+            else:
+                warnings.append(f"Unknown edit op '{op.op}'.")
+
+        untouched = ~total_edited
+        if np.any(untouched):
+            exact_eq = np.all(cur[..., :3][untouched] == self.original[..., :3][untouched], axis=-1)
+            preserved_ratio = float(np.mean(exact_eq))
+            psnr_un = compute_psnr(
+                np.where(untouched[..., None], self.original[..., :3], 0),
+                np.where(untouched[..., None], cur[..., :3], 0),
+            )
+        else:
+            preserved_ratio = 1.0
+            psnr_un = 100.0
+
+        edit_ms = round((time.perf_counter() - start) * 1000.0, 2)
+        return EditResult(
+            rgba=cur,
+            segmentation=self.seg,
+            edited_mask=total_edited,
+            untouched_preserved_ratio=round(preserved_ratio, 6),
+            psnr_untouched=psnr_un,
+            edit_ms=edit_ms,
+            warnings=warnings,
+        )

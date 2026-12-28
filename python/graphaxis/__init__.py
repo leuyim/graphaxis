@@ -2,13 +2,31 @@
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-from .engine.router import GraphAxisEngine, RenderResult
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
 from .ir.patch import apply_patch
 from .ir.schema import SceneGraph
+from .engine.router import GraphAxisEngine, RenderResult
+from .img2graph import (
+    DecomposeResult,
+    RegionInfo,
+    SegmentationResult,
+    compute_mean_delta_e,
+    compute_psnr,
+    compute_ssim,
+    image_to_graph,
+    segment_image,
+)
+from .edit import EditOp, EditResult, HybridImageEditor, inpaint_harmonic_patch
+from .understand import (
+    DualVerifier,
+    RefinementSession,
+    analyze_image,
+    analyze_render,
+    summarize_for_llm,
+)
 
 __all__ = [
     "__version__",
@@ -19,4 +37,21 @@ __all__ = [
     "load_scene",
     "heal_scene",
     "apply_patch",
+    "image_to_graph",
+    "DecomposeResult",
+    "segment_image",
+    "SegmentationResult",
+    "RegionInfo",
+    "compute_ssim",
+    "compute_psnr",
+    "compute_mean_delta_e",
+    "HybridImageEditor",
+    "EditOp",
+    "EditResult",
+    "inpaint_harmonic_patch",
+    "analyze_render",
+    "analyze_image",
+    "summarize_for_llm",
+    "DualVerifier",
+    "RefinementSession",
 ]
