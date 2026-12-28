@@ -20,15 +20,19 @@ _BLOCKED_METADATA_HOSTS = {
     "metadata.internal",
 }
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{6,}")
+_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9_-]{12,}")
+_GH_TOKEN_RE = re.compile(r"\bgh[pousr]_[A-Za-z0-9]{12,}")
 _URL_CRED_RE = re.compile(r"(://)[^/\s:@]+:[^/\s@]+@")
 _KV_SECRET_RE = re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*[=:]\s*['\"]?[^\s'\",;&]+")
 _ABS_PATH_RE = re.compile(r"(?<![A-Za-z0-9])/(?:home|root|etc|tmp|var|opt|usr|proc|sys)/[^\s'\",:);]+")
 
 
 def sanitize_error_message(exc: object, *, max_len: int = 240) -> str:
-    """Redact secrets, URL credentials, bearer tokens, and local paths from error strings."""
+    """Redact secrets, API keys, GitHub tokens, URL credentials, bearer tokens, and local paths."""
     msg = str(exc)
     msg = _BEARER_RE.sub(r"\1[REDACTED]", msg)
+    msg = _SK_TOKEN_RE.sub("sk-[REDACTED]", msg)
+    msg = _GH_TOKEN_RE.sub("gh_[REDACTED]", msg)
     msg = _URL_CRED_RE.sub(r"\1[REDACTED]@", msg)
     msg = _KV_SECRET_RE.sub(r"\1=[REDACTED]", msg)
     msg = _ABS_PATH_RE.sub("[PATH]", msg)

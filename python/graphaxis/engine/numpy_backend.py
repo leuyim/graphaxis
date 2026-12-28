@@ -25,10 +25,16 @@ def parse_color_rgba(spec: str | None, palette: list[str], default: tuple[float,
         inner = s[6:-1].replace(",", " ")
         parts = [p for p in inner.split() if p]
         if len(parts) >= 3:
-            l_raw = parts[0]
-            l_val = float(l_raw[:-1]) / 100.0 if l_raw.endswith("%") else float(l_raw)
-            c_val = float(parts[1])
-            h_rad = math.radians(float(parts[2]))
+            try:
+                l_raw = parts[0]
+                l_val = float(l_raw[:-1]) / 100.0 if l_raw.endswith("%") else float(l_raw)
+                c_val = float(parts[1])
+                h_rad = math.radians(float(parts[2]))
+                alpha = float(parts[3].lstrip("/")) if len(parts) >= 4 else 1.0
+                if not all(math.isfinite(v) for v in (l_val, c_val, h_rad, alpha)):
+                    return np.array(default, dtype=np.float32)
+            except ValueError:
+                return np.array(default, dtype=np.float32)
             a = c_val * math.cos(h_rad)
             b = c_val * math.sin(h_rad)
             l_ = l_val + 0.3963377774 * a + 0.2158037573 * b
@@ -42,7 +48,6 @@ def parse_color_rgba(spec: str | None, palette: list[str], default: tuple[float,
                 x = min(max(x, 0.0), 1.0)
                 return 12.92 * x if x <= 0.0031308 else 1.055 * (x ** (1.0 / 2.4)) - 0.055
 
-            alpha = float(parts[3].lstrip("/")) if len(parts) >= 4 else 1.0
             return np.array([lin2srgb(r), lin2srgb(g), lin2srgb(bl), min(max(alpha, 0.0), 1.0)], dtype=np.float32)
 
     h = s.lstrip("#")

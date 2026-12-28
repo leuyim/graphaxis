@@ -78,6 +78,12 @@ def _check_finite(v: float, name: str) -> float:
     return v
 
 
+def _reject_ctrl_chars(v: str, name: str) -> str:
+    if "\r" in v or "\n" in v or "\x00" in v:
+        raise ValueError(f"Control characters (CR/LF/NUL) are not allowed in {name}.")
+    return v
+
+
 class SceneMeta(BaseModel):
     title: str = ""
     width: int = Field(default=1024, ge=MIN_DIM, le=MAX_DIM)
@@ -97,6 +103,11 @@ class SceneMeta(BaseModel):
     mode: str = "2d"
     sky: str = "studio"
     gi: float = 0.0
+
+    @field_validator("style", "background", "tonemap", "mode", "sky")
+    @classmethod
+    def _no_ctrl_meta(cls, v: str, info) -> str:
+        return _reject_ctrl_chars(v, f"meta.{info.field_name}")
 
     @field_validator("ambient", "grain", "vignette", "bloom", "exposure", "dof", "focus_z", "bloom_threshold", "gi")
     @classmethod
@@ -231,6 +242,13 @@ class NodeDef(BaseModel):
     def _check_node(self) -> "NodeDef":
         if not self.id.strip():
             raise ValueError("Node id cannot be empty.")
+        _reject_ctrl_chars(self.id, "node.id")
+        if self.parent is not None:
+            _reject_ctrl_chars(self.parent, "node.parent")
+        if self.fill is not None:
+            _reject_ctrl_chars(self.fill, "node.fill")
+        if self.fill2 is not None:
+            _reject_ctrl_chars(self.fill2, "node.fill2")
         if self.type == "sdf_polygon":
             pts = self.params.get("points", [])
             if isinstance(pts, list) and len(pts) > MAX_POLY_VERTS:

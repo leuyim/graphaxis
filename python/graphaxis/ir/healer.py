@@ -170,6 +170,10 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
         if "sky" in meta:
             sk = str(meta["sky"]).strip().lower()
             meta["sky"] = sk if sk in VALID_SKIES else "studio"
+        if "gi" in meta and isinstance(meta["gi"], (int, float)):
+            meta["gi"] = max(0.0, min(3.0, float(meta["gi"])))
+        if "exposure" in meta and isinstance(meta["exposure"], (int, float)):
+            meta["exposure"] = max(0.05, min(16.0, float(meta["exposure"])))
 
     materials = data.get("materials", [])
     if isinstance(materials, list):
@@ -189,6 +193,14 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                         m["pattern"] = "none"
                     else:
                         m["pattern"] = pt
+                if "opacity" in m and isinstance(m["opacity"], (int, float)):
+                    m["opacity"] = max(0.0, min(1.0, float(m["opacity"])))
+                if "roughness" in m and isinstance(m["roughness"], (int, float)):
+                    m["roughness"] = max(0.02, min(1.0, float(m["roughness"])))
+                if "metallic" in m and isinstance(m["metallic"], (int, float)):
+                    m["metallic"] = max(0.0, min(1.0, float(m["metallic"])))
+                if "transmission" in m and isinstance(m["transmission"], (int, float)):
+                    m["transmission"] = max(0.0, min(1.0, float(m["transmission"])))
 
     nodes = data.get("nodes", [])
     if isinstance(nodes, list):
@@ -224,19 +236,34 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
             if isinstance(tr, dict):
                 if "pos" in n and isinstance(n["pos"], (list, tuple)) and len(n["pos"]) >= 2:
                     pos_val = n.pop("pos")
-                    tr.setdefault("tx", float(pos_val[0]))
-                    tr.setdefault("ty", float(pos_val[1]))
-                    warnings.append(f"Normalized 'pos' -> transform.tx/ty on '{n.get('id')}'.")
+                    try:
+                        tr.setdefault("tx", float(pos_val[0]))
+                        tr.setdefault("ty", float(pos_val[1]))
+                        warnings.append(f"Normalized 'pos' -> transform.tx/ty on '{n.get('id')}'.")
+                    except (TypeError, ValueError):
+                        warnings.append(f"Ignored invalid 'pos' on '{n.get('id')}'.")
                 if "x" in n and "tx" not in tr:
-                    tr["tx"] = float(n.pop("x"))
+                    try:
+                        tr["tx"] = float(n.pop("x"))
+                    except (TypeError, ValueError):
+                        pass
                 if "y" in n and "ty" not in tr:
-                    tr["ty"] = float(n.pop("y"))
+                    try:
+                        tr["ty"] = float(n.pop("y"))
+                    except (TypeError, ValueError):
+                        pass
                 if "rot" in tr and "rot_deg" not in tr:
-                    tr["rot_deg"] = float(tr.pop("rot"))
+                    try:
+                        tr["rot_deg"] = float(tr.pop("rot"))
+                    except (TypeError, ValueError):
+                        pass
                 if "scale" in tr:
-                    sv = float(tr.pop("scale"))
-                    tr.setdefault("sx", sv)
-                    tr.setdefault("sy", sv)
+                    try:
+                        sv = float(tr.pop("scale"))
+                        tr.setdefault("sx", sv)
+                        tr.setdefault("sy", sv)
+                    except (TypeError, ValueError):
+                        pass
                 try:
                     max_abs_pos = max(max_abs_pos, abs(float(tr.get("tx", 0.0))), abs(float(tr.get("ty", 0.0))))
                 except (TypeError, ValueError):

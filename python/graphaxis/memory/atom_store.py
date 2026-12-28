@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .vectors import SEMANTIC_DIM, compute_text_vector
 
@@ -62,6 +62,16 @@ class VisualAtom(BaseModel):
     gs2d: Optional[dict[str, Any]] = None
     verified: bool = True
     source_expert: str = ""
+
+    @field_validator("atom_id")
+    @classmethod
+    def _validate_atom_id(cls, v: str) -> str:
+        s = (v or "").strip()
+        if not s or len(s) > 256:
+            raise ValueError("VisualAtom.atom_id must be 1..256 characters.")
+        if ".." in s or "\\" in s or "\x00" in s or "\r" in s or "\n" in s:
+            raise ValueError("VisualAtom.atom_id contains disallowed traversal or control characters.")
+        return s
 
 
 class VisualAtomStore:
@@ -191,6 +201,15 @@ class VisualAtomStore:
             return False
         if not atom.atom_id or not atom.atom_id.strip():
             raise ValueError("VisualAtom.atom_id must be non-empty.")
+        if atom.kind not in ("gax_3d", "gax_2d", "gs2d"):
+            raise ValueError(f"Unsupported VisualAtom.kind: {atom.kind!r}")
+        if atom.gax is not None and len(atom.gax.encode("utf-8", errors="ignore")) > 524_288:
+            raise ValueError("VisualAtom.gax exceeds 512 KiB limit.")
+        if atom.gs2d is not None:
+            import json as _json
+
+            if len(_json.dumps(atom.gs2d).encode("utf-8", errors="ignore")) > 4 * 1024 * 1024:
+                raise ValueError("VisualAtom.gs2d exceeds 4 MiB limit.")
 
         vec = compute_text_vector(self._atom_search_text(atom), SEMANTIC_DIM)
         payload = atom.model_dump()
@@ -296,10 +315,13 @@ class VisualAtomStore:
         if not q_txt:
             return self.list_atoms(kind=kind)[: max(1, int(limit))]
 
+        q_tokens = _tokenize(q_txt)
+        if not q_tokens:
+            return []
+
         q_vec = np.asarray(compute_text_vector(q_txt, SEMANTIC_DIM), dtype=np.float32)
         q_norm = float(np.linalg.norm(q_vec))
         q_unit = (q_vec / q_norm) if q_norm > 1e-8 else q_vec
-        q_tokens = _tokenize(q_txt)
         lim = max(1, min(50, int(limit)))
 
         scored: list[dict[str, Any]] = []
@@ -354,3 +376,22 @@ class VisualAtomStore:
 
         scored.sort(key=lambda d: (-d["score"], d["atom_id"]))
         return scored[:lim]
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._mem_atoms)
+
+    def close(self) -> None:
+        with self._lock:
+            if self.client is not None:
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                self.client = None
+
+    def __enter__(self) -> "VisualAtomStore":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()

@@ -628,6 +628,9 @@ fn build_nodes_3d(scene: &SceneGraph) -> Vec<Node3D> {
     out
 }
 
+const MAX_3D_NODES: usize = 128;
+const MAX_3D_DIM: u32 = 2048;
+
 pub fn render_3d(
     scene: &SceneGraph,
     width: u32,
@@ -635,7 +638,18 @@ pub fn render_3d(
 ) -> Result<RenderOutput, String> {
     let start = Instant::now();
     scene.validate(width, height)?;
+    if width > MAX_3D_DIM || height > MAX_3D_DIM {
+        return Err(format!(
+            "3D raymarching dimensions {width}x{height} exceed safe limit {MAX_3D_DIM}x{MAX_3D_DIM}."
+        ));
+    }
     let nodes = build_nodes_3d(scene);
+    if nodes.len() > MAX_3D_NODES {
+        return Err(format!(
+            "Too many 3D nodes ({} > {MAX_3D_NODES}).",
+            nodes.len()
+        ));
+    }
     let ico = icosahedron_dirs();
     let lights = resolve_lights(scene);
     let bg = parse_color(&scene.meta.background).unwrap_or([0.04, 0.07, 0.12, 1.0]);
@@ -647,15 +661,20 @@ pub fn render_3d(
     let cam: Camera3D = scene.camera.clone().unwrap_or_default();
     let ro = V3::new(cam.pos[0], cam.pos[1], cam.pos[2]);
     let look = V3::new(cam.look_at[0], cam.look_at[1], cam.look_at[2]);
-    let forward = look.sub(ro).norm();
-    let right = forward.cross(V3::new(0.0, 1.0, 0.0)).norm();
+    let diff = look.sub(ro);
+    let forward = if diff.len() > 1e-5 { diff.norm() } else { V3::new(0.0, 0.0, -1.0) };
+    let world_up = if forward.y.abs() > 0.99 { V3::new(0.0, 0.0, 1.0) } else { V3::new(0.0, 1.0, 0.0) };
+    let right = forward.cross(world_up).norm();
     let up = right.cross(forward).norm();
     let fov_rad = cam.fov_deg.clamp(15.0, 95.0).to_radians();
     let focal = 1.0 / (fov_rad * 0.5).tan();
 
     let w = width as usize;
     let h = height as usize;
-    let total = w * h;
+    let total = w
+        .checked_mul(h)
+        .filter(|&t| t > 0)
+        .ok_or_else(|| format!("Invalid 3D render dimensions {width}x{height}."))?;
     let aspect = width as f32 / height as f32;
     let t_max = 28.0f32;
 
@@ -1035,4 +1054,30 @@ pub fn render_3d(
         warnings: Vec::new(),
         node_pixel_counts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_raymarch3d_degenerate_cameras_and_tiny_dims() {
+        let mut sc = SceneGraph::default();
+        sc.meta.mode = "3d".to_string();
+        sc.camera = Some(Camera3D {
+            pos: [0.0, 2.5, 0.0],
+            look_at: [0.0, 0.0, 0.0], // straight down — previously collapsed right=(0,0,0)!
+            fov_deg: 45.0,
+        });
+        let out_top = render_3d(&sc, 32, 16).expect("top-down ok");
+        assert_eq!(out_top.rgba.len(), 32 * 16 * 4);
+
+        sc.camera = Some(Camera3D {
+            pos: [0.0, 1.0, 1.0],
+            look_at: [0.0, 1.0, 1.0], // ro == look_at
+            fov_deg: 45.0,
+        });
+        let out_same = render_3d(&sc, 16, 16).expect("degenerate cam ok");
+        assert_eq!(out_same.rgba.len(), 16 * 16 * 4);
+    }
 }

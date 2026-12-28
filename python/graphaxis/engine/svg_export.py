@@ -47,9 +47,9 @@ def _rgba_to_hex(col) -> tuple[str, float]:
 
 
 def export_svg(scene: SceneGraph, width: int | None = None, height: int | None = None) -> str:
-    w = width or scene.meta.width
-    h = height or scene.meta.height
-    aspect = w / h
+    w = max(1, int(width if width is not None else scene.meta.width))
+    h = max(1, int(height if height is not None else scene.meta.height))
+    aspect = w / float(h)
     sc, worlds = resolve_layout_transforms(scene)
 
     def to_px(tx: float, ty: float) -> tuple[float, float]:

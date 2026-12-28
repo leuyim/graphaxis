@@ -73,7 +73,7 @@ fn trace_interval(
         }
         let em = sample_bilinear_rgb(em_grid, gw, gh, su, sv);
         let em_lum = em[0] + em[1] + em[2];
-        if em_lum > 0.002 {
+        if em_lum.is_finite() && em_lum > 0.002 {
             let falloff = 1.0 / (1.0 + t * t * 22.0);
             let boost = (dt * 6.5).clamp(0.08, 0.45);
             rad[0] += em[0] * trans * falloff * boost;
@@ -182,8 +182,11 @@ pub fn apply_radiance_cascades_2d(
     } else {
         0.0
     };
-    let total = width * height;
-    if strength <= 0.001 || total == 0 || emissive_map.len() != total || opacity_map.len() != total {
+    let total = match width.checked_mul(height) {
+        Some(t) if t > 0 => t,
+        _ => return,
+    };
+    if strength <= 0.001 || emissive_map.len() != total || opacity_map.len() != total {
         return;
     }
 
@@ -199,8 +202,13 @@ pub fn apply_radiance_cascades_2d(
             let sx = (gx * width) / gw;
             let idx = sy * width + sx;
             let em = emissive_map[idx];
-            em_grid[gy * gw + gx] = [em[0], em[1], em[2]];
-            occ_grid[gy * gw + gx] = opacity_map[idx];
+            em_grid[gy * gw + gx] = [
+                if em[0].is_finite() { em[0].max(0.0) } else { 0.0 },
+                if em[1].is_finite() { em[1].max(0.0) } else { 0.0 },
+                if em[2].is_finite() { em[2].max(0.0) } else { 0.0 },
+            ];
+            let occ_v = opacity_map[idx];
+            occ_grid[gy * gw + gx] = if occ_v.is_finite() { occ_v.clamp(0.0, 1.0) } else { 0.0 };
         }
     }
 

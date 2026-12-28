@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 from typing import Any
 
 from .healer import strip_markdown_fences
 from .parser import _coerce, _parse_kv, parse_gax
-from .schema import SceneGraph
+from .schema import SceneGraph, VALID_BLENDS
 
 
 def _to_float(val: Any, label: str) -> float:
     try:
-        return float(val)
+        fv = float(val)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Invalid float for '{label}': {val!r}") from exc
+    if not math.isfinite(fv):
+        raise ValueError(f"Non-finite float for '{label}': {val!r}")
+    return fv
 
 
 _MAX_PATCH_OPS = 256
@@ -41,10 +45,11 @@ def parse_patch_ops(text: str) -> list[dict[str, Any]]:
         if verb == "ADD":
             if not rest:
                 raise ValueError(f"PATCH line {lineno}: ADD missing node definition.")
+            quoted = [shlex.quote(tok) for tok in rest]
             if rest[0].upper() == "N":
-                gax_line = " ".join(rest)
+                gax_line = " ".join(quoted)
             else:
-                gax_line = "N " + " ".join(rest)
+                gax_line = "N " + " ".join(quoted)
             mini = parse_gax(gax_line)
             if not mini.nodes:
                 raise ValueError(f"PATCH line {lineno}: ADD produced no node.")
@@ -169,6 +174,11 @@ def apply_patch(scene: SceneGraph, patch: str | list[dict[str, Any]]) -> SceneGr
                     n["transform"][k] = _to_float(v, k)
                 elif k == "rot":
                     n["transform"]["rot_deg"] = _to_float(v, k)
+                elif k == "blend":
+                    bv = str(v).strip().lower()
+                    if bv not in VALID_BLENDS:
+                        raise ValueError(f"Invalid blend mode '{bv}'. Allowed: {sorted(VALID_BLENDS)}.")
+                    n["blend"] = bv
                 elif k == "mat":
                     try:
                         n["material"] = int(v)

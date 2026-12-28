@@ -14,6 +14,9 @@ from .schema import (
     LayoutDef,
     LightDef,
     MaterialDef,
+    MAX_LIGHTS,
+    MAX_MATERIALS,
+    MAX_PALETTE,
     NodeDef,
     SceneGraph,
     SceneMeta,
@@ -45,11 +48,20 @@ def _quote_str(s: str) -> str:
     escaped = (
         s.replace("\\", "\\\\")
         .replace('"', '\\"')
+        .replace("\x00", "")
         .replace("\r", "")
         .replace("\n", "\\n")
         .replace("\t", "\\t")
     )
     return f'"{escaped}"'
+
+
+def _safe_tok(s: str) -> str:
+    """Sanitize a single `.gax` identifier/value token so newlines/NUL can never inject directives."""
+    clean = str(s).replace("\x00", "").replace("\r", "").replace("\n", "")
+    if any(ch.isspace() or ch in "\"'\\" for ch in clean):
+        return _quote_str(clean)
+    return clean
 
 
 def _parse_kv(tokens: list[str]) -> dict[str, Any]:
@@ -119,18 +131,26 @@ def parse_gax(text: str) -> SceneGraph:
             kv = _parse_kv(rest)
             if "background" in kv and isinstance(kv["background"], str):
                 kv["background"] = expand_hex(kv["background"])
+            for ek in ("tonemap", "mode", "sky"):
+                if ek in kv and isinstance(kv[ek], str):
+                    kv[ek] = kv[ek].strip().lower()
             meta = SceneMeta(**{**meta.model_dump(), **kv})
         elif head == "P":
             for tok in rest:
                 if ":" in tok:
                     idx_s, col = tok.split(":", 1)
-                    palette_map[_safe_int(idx_s, "palette_index", lineno)] = expand_hex(col)
+                    idx = _safe_int(idx_s, "palette_index", lineno)
                 else:
-                    nxt = max(palette_map.keys(), default=-1) + 1
-                    palette_map[nxt] = expand_hex(tok)
+                    idx = max(palette_map.keys(), default=-1) + 1
+                    col = tok
+                if not (0 <= idx < MAX_PALETTE):
+                    raise ValueError(f"Line {lineno}: palette index {idx} out of bounds [0, {MAX_PALETTE - 1}].")
+                palette_map[idx] = expand_hex(col)
         elif head == "M":
             for tok in rest:
                 idx, kv = _parse_indexed_kv(tok, lineno)
+                if not (0 <= idx < MAX_MATERIALS):
+                    raise ValueError(f"Line {lineno}: material index {idx} out of bounds [0, {MAX_MATERIALS - 1}].")
                 mapped = {
                     "roughness": kv.get("roughness", kv.get("rough", 0.45)),
                     "metallic": kv.get("metallic", kv.get("metal", 0.0)),
@@ -151,16 +171,26 @@ def parse_gax(text: str) -> SceneGraph:
             cam_pos = [0.0, 1.15, 2.8]
             cam_look = [0.0, 0.25, 0.0]
             cam_fov = 38.0
-            if isinstance(kv.get("pos"), list) and len(kv["pos"]) >= 3:
-                cam_pos = [float(kv["pos"][0]), float(kv["pos"][1]), float(kv["pos"][2])]
+            if isinstance(kv.get("pos"), list):
+                if len(kv["pos"]) != 3:
+                    raise ValueError(f"Line {lineno}: CAM pos must have 3 floats.")
+                cam_pos = [_safe_float(c, "cam.pos", lineno) for c in kv["pos"]]
             elif isinstance(kv.get("pos"), str) and "," in kv["pos"]:
-                cam_pos = [float(c) for c in kv["pos"].split(",")[:3]]
+                parts = [p.strip() for p in kv["pos"].split(",")]
+                if len(parts) != 3:
+                    raise ValueError(f"Line {lineno}: CAM pos must have 3 comma-separated floats.")
+                cam_pos = [_safe_float(c, "cam.pos", lineno) for c in parts]
             elif any(k in kv for k in ("x", "y", "z")):
                 cam_pos = [_safe_float(kv.get("x", 0.0), "cam.x", lineno), _safe_float(kv.get("y", 1.15), "cam.y", lineno), _safe_float(kv.get("z", 2.8), "cam.z", lineno)]
-            if isinstance(kv.get("look_at"), list) and len(kv["look_at"]) >= 3:
-                cam_look = [float(kv["look_at"][0]), float(kv["look_at"][1]), float(kv["look_at"][2])]
+            if isinstance(kv.get("look_at"), list):
+                if len(kv["look_at"]) != 3:
+                    raise ValueError(f"Line {lineno}: CAM look_at must have 3 floats.")
+                cam_look = [_safe_float(c, "cam.look_at", lineno) for c in kv["look_at"]]
             elif isinstance(kv.get("look_at"), str) and "," in kv["look_at"]:
-                cam_look = [float(c) for c in kv["look_at"].split(",")[:3]]
+                parts = [p.strip() for p in kv["look_at"].split(",")]
+                if len(parts) != 3:
+                    raise ValueError(f"Line {lineno}: CAM look_at must have 3 comma-separated floats.")
+                cam_look = [_safe_float(c, "cam.look_at", lineno) for c in parts]
             elif any(k in kv for k in ("tx", "ty", "tz")):
                 cam_look = [_safe_float(kv.get("tx", 0.0), "cam.tx", lineno), _safe_float(kv.get("ty", 0.25), "cam.ty", lineno), _safe_float(kv.get("tz", 0.0), "cam.tz", lineno)]
             if "fov" in kv:
@@ -171,8 +201,10 @@ def parse_gax(text: str) -> SceneGraph:
         elif head == "L":
             for tok in rest:
                 idx, kv = _parse_indexed_kv(tok, lineno)
+                if not (0 <= idx < MAX_LIGHTS):
+                    raise ValueError(f"Line {lineno}: light index {idx} out of bounds [0, {MAX_LIGHTS - 1}].")
                 if "color" in kv:
-                    kv["color"] = str(kv["color"])
+                    kv["color"] = expand_hex(str(kv["color"]))
                 lights_map[idx] = LightDef(**kv)
         elif head == "N":
             if not rest:
@@ -328,16 +360,16 @@ def scene_to_gax(scene: SceneGraph) -> str:
         f"META title={_quote_str(m.title)}",
         f"width={m.width}",
         f"height={m.height}",
-        f"style={m.style}",
+        f"style={_safe_tok(m.style)}",
         f"seed={m.seed}",
         f"ambient={m.ambient:.6g}",
         f"grain={m.grain:.6g}",
         f"vignette={m.vignette:.6g}",
         f"bloom={m.bloom:.6g}",
-        f"background={m.background}",
+        f"background={_safe_tok(m.background)}",
     ]
     if m.tonemap and m.tonemap != "none":
-        meta_toks.append(f"tonemap={m.tonemap}")
+        meta_toks.append(f"tonemap={_safe_tok(m.tonemap)}")
     if abs(m.exposure - 1.0) > 1e-6:
         meta_toks.append(f"exposure={m.exposure:.6g}")
     if m.dof > 0.0:
@@ -347,9 +379,9 @@ def scene_to_gax(scene: SceneGraph) -> str:
     if abs(m.bloom_threshold - 0.72) > 1e-6:
         meta_toks.append(f"bloom_threshold={m.bloom_threshold:.6g}")
     if m.mode and m.mode != "2d":
-        meta_toks.append(f"mode={m.mode}")
+        meta_toks.append(f"mode={_safe_tok(m.mode)}")
     if m.sky and m.sky != "studio":
-        meta_toks.append(f"sky={m.sky}")
+        meta_toks.append(f"sky={_safe_tok(m.sky)}")
     if m.gi > 0.0:
         meta_toks.append(f"gi={m.gi:.6g}")
     lines.append(" ".join(meta_toks))
@@ -385,15 +417,15 @@ def scene_to_gax(scene: SceneGraph) -> str:
         lines.append("M " + " ".join(parts))
     if scene.lights:
         parts = [
-            f"{i}:x={l.x:.6g},y={l.y:.6g},z={l.z:.6g},color={l.color},"
-            f"intensity={l.intensity:.6g},radius={l.radius:.6g},kind={l.kind}"
+            f"{i}:x={l.x:.6g},y={l.y:.6g},z={l.z:.6g},color={_safe_tok(l.color)},"
+            f"intensity={l.intensity:.6g},radius={l.radius:.6g},kind={_safe_tok(l.kind)}"
             for i, l in enumerate(scene.lights)
         ]
         lines.append("L " + " ".join(parts))
     for n in scene.nodes:
-        toks = [f"N {n.id}", f"z={n.z:.6g}", f"type={n.type}"]
+        toks = [f"N {_safe_tok(n.id)}", f"z={n.z:.6g}", f"type={_safe_tok(n.type)}"]
         if n.parent:
-            toks.append(f"parent={n.parent}")
+            toks.append(f"parent={_safe_tok(n.parent)}")
         if n.transform.tx != 0:
             toks.append(f"tx={n.transform.tx:.6g}")
         if n.transform.ty != 0:
@@ -409,9 +441,9 @@ def scene_to_gax(scene: SceneGraph) -> str:
         if n.transform.polar_theta_deg is not None:
             toks.append(f"polar_theta_deg={n.transform.polar_theta_deg:.6g}")
         if n.fill is not None:
-            toks.append(f"fill={n.fill}")
+            toks.append(f"fill={_safe_tok(n.fill)}")
         if n.fill2 is not None:
-            toks.append(f"fill2={n.fill2}")
+            toks.append(f"fill2={_safe_tok(n.fill2)}")
         if n.grad_angle_deg != 0:
             toks.append(f"angle={n.grad_angle_deg:.6g}")
         if n.material is not None:
@@ -428,7 +460,7 @@ def scene_to_gax(scene: SceneGraph) -> str:
             if n.csg.op and n.csg.op != "none":
                 toks.append(f"csg={n.csg.op}")
             if n.csg.target:
-                toks.append(f"csg_target={n.csg.target}")
+                toks.append(f"csg_target={_safe_tok(n.csg.target)}")
             if n.csg.k != 0.0:
                 toks.append(f"csg_k={n.csg.k:.6g}")
             if n.csg.mirror_x:
@@ -438,10 +470,10 @@ def scene_to_gax(scene: SceneGraph) -> str:
             if n.csg.repeat_y > 0.0:
                 toks.append(f"repeat_y={n.csg.repeat_y:.6g}")
         if n.layout is not None and n.layout.relation and n.layout.target:
-            toks.append(f"{n.layout.relation}={n.layout.target}")
+            toks.append(f"{_safe_tok(n.layout.relation)}={_safe_tok(n.layout.target)}")
             toks.append(f"gap={n.layout.gap:.6g}")
         for k, v in n.params.items():
-            if n.type == "bg_grad" and k == "angle" and float(v) == n.grad_angle_deg:
+            if n.type == "bg_grad" and k == "angle" and isinstance(v, (int, float)) and float(v) == n.grad_angle_deg:
                 continue
             if isinstance(v, str):
                 toks.append(f"{k}={_quote_str(v)}")

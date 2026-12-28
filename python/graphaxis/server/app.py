@@ -29,7 +29,8 @@ from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
 from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from ..llm.adapter import sanitize_error_message
-from ..memory import GraphMemoryStore
+from ..memory import GraphMemoryStore, VisualAtomStore
+from ..splat2d import fit_image_to_2dgs, render_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
 Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
@@ -160,6 +161,7 @@ def create_app(
     raw_key = api_key if api_key is not None else os.environ.get("GRAPHAXIS_API_KEY")
     required_key = (raw_key or "").strip() or None
     store = GraphMemoryStore(path=memory_path, url=qdrant_url)
+    atom_store = VisualAtomStore(path=memory_path, url=qdrant_url)
     registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
 
     @asynccontextmanager
@@ -168,6 +170,7 @@ def create_app(
             yield
         finally:
             store.close()
+            atom_store.close()
 
     app = FastAPI(title="GraphAxis API", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
 
@@ -176,8 +179,21 @@ def create_app(
         return JSONResponse({"detail": "Internal server error."}, status_code=500)
 
     app.state.memory_store = store
+    app.state.atom_store = atom_store
     app.state.expert_registry = registry
     app.state.default_device = device
+
+    def _apply_sec_headers(resp, path: str):
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        resp.headers["Content-Security-Policy"] = _CSP
+        if path.startswith("/v1/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
@@ -187,27 +203,18 @@ def create_app(
             auth = request.headers.get("authorization", "")
             token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
             if not secrets.compare_digest(token, required_key):
-                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+                return _apply_sec_headers(JSONResponse({"error": "Unauthorized"}, status_code=401), path)
         cl_header = request.headers.get("content-length")
         if cl_header:
             try:
                 cl = int(cl_header)
-                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits") else _MAX_JSON_BODY_BYTES
+                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits", "/v1/graph/fit_2dgs") else _MAX_JSON_BODY_BYTES
                 if cl > limit:
-                    return JSONResponse({"detail": "Request payload too large."}, status_code=413)
+                    return _apply_sec_headers(JSONResponse({"detail": "Request payload too large."}, status_code=413), path)
             except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
+                return _apply_sec_headers(JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400), path)
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
-        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        response.headers["Content-Security-Policy"] = _CSP
-        if path.startswith("/v1/"):
-            response.headers["Cache-Control"] = "no-store"
-        return response
+        return _apply_sec_headers(response, path)
 
     if _STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -226,6 +233,7 @@ def create_app(
             "version": __version__,
             "memory_backend": store.backend_mode,
             "memory_count": store.count(),
+            "atoms_count": atom_store.count(),
             "experts_count": len(registry.list_experts()),
         }
 
@@ -570,5 +578,65 @@ def create_app(
             raise HTTPException(status_code=400, detail="Search query exceeds 4096 characters.")
         hits = store.search_by_prompt(q, limit=max(1, min(20, limit)), min_score=max(-1.0, min(1.0, min_score)))
         return {"backend": store.backend_mode, "hits": [h.model_dump() for h in hits]}
+
+    @app.get("/v1/atoms")
+    def v1_atoms_list(q: str = "", kind: Optional[str] = None, limit: int = 12):
+        if len(q) > 1024:
+            raise HTTPException(status_code=400, detail="Atom query exceeds 1024 characters.")
+        if kind is not None and kind not in ("gax_3d", "gax_2d", "gs2d"):
+            raise HTTPException(status_code=400, detail="Parameter 'kind' must be one of: gax_3d, gax_2d, gs2d.")
+        lim = max(1, min(50, int(limit)))
+        if q.strip():
+            return {"backend": atom_store.backend_mode, "matches": atom_store.search(q, kind=kind, limit=lim), "total_atoms": atom_store.count()}
+        return {"backend": atom_store.backend_mode, "atoms": atom_store.list_atoms(kind=kind)[:lim], "total_atoms": atom_store.count()}
+
+    @app.get("/v1/atoms/{atom_id:path}")
+    def v1_atom_get(atom_id: str, render_preview: bool = False):
+        aid = (atom_id or "").strip()
+        if not aid or len(aid) > 256 or ".." in aid or "\\" in aid or "\x00" in aid or "\r" in aid or "\n" in aid:
+            raise HTTPException(status_code=400, detail="Invalid atom_id.")
+        atom = atom_store.get(aid)
+        if atom is None:
+            raise HTTPException(status_code=404, detail="Atom not found.")
+        payload = atom.model_dump()
+        if render_preview and atom.gax:
+            engine = GraphAxisEngine(device=device)
+            res = engine.render(atom.gax, width=384, height=384)
+            payload["preview_png_b64"] = _png_b64(res.rgba, "RGBA")
+        return payload
+
+    @app.post("/v1/graph/fit_2dgs")
+    async def v1_graph_fit_2dgs(
+        image: UploadFile = File(...),
+        n_gaussians: int = Form(1024),
+        steps: int = Form(80),
+        max_dim: int = Form(256),
+        width: Optional[int] = Form(None),
+        height: Optional[int] = Form(None),
+        include_atom_json: bool = Form(True),
+    ):
+        raw = await _read_upload_bounded(image)
+        arr = _safe_open_image(raw)
+        try:
+            n_g = max(16, min(8192, int(n_gaussians)))
+            st = max(10, min(300, int(steps)))
+            md = max(32, min(512, int(max_dim)))
+            atom, preview = fit_image_to_2dgs(arr, n_gaussians=n_g, steps=st, max_dim=md)
+            if width is not None or height is not None:
+                ow = max(16, min(2048, int(width or atom.width)))
+                oh = max(16, min(2048, int(height or atom.height)))
+                preview = render_2dgs(atom, width=ow, height=oh)
+            out: dict[str, Any] = {
+                "psnr": atom.psnr,
+                "ssim": atom.ssim,
+                "fit_ms": atom.fit_ms,
+                "n_gaussians": len(atom.gaussians),
+                "preview_png_b64": _png_b64(preview, "RGBA"),
+            }
+            if include_atom_json:
+                out["atom"] = atom.model_dump()
+            return out
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"fit_2dgs failed: {sanitize_error_message(exc)}") from exc
 
     return app

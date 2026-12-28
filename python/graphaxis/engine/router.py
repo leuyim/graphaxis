@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from ..ir.healer import heal_scene
-from ..ir.schema import SceneGraph
+from ..ir.schema import MAX_DIM, MIN_DIM, SceneGraph
 from ..understand.contracts import AuditReport, NodeAudit
 from .numpy_backend import render_numpy
 from .svg_export import export_svg
@@ -175,7 +175,7 @@ class GraphAxisEngine:
             return "cpu (no NPU ONNX provider installed)"
         if self.aux_ml_device == "cpu":
             return "cpu"
-        return "auto (ready for Phase 3 ONNX/Qdrant)"
+        return "auto"
 
     def render(
         self,
@@ -188,8 +188,10 @@ class GraphAxisEngine:
         force_numpy: bool = False,
     ) -> RenderResult:
         scene, heal_warnings = heal_scene(scene_or_raw)
-        w = int(width or scene.meta.width)
-        h = int(height or scene.meta.height)
+        w = int(width if width is not None else scene.meta.width)
+        h = int(height if height is not None else scene.meta.height)
+        if not (MIN_DIM <= w <= MAX_DIM and MIN_DIM <= h <= MAX_DIM):
+            raise ValueError(f"Render dimensions {w}x{h} out of bounds [{MIN_DIM}, {MAX_DIM}].")
         req_dev = validate_device_name(device or self.render_device)
         warnings = list(heal_warnings)
         if not scene.nodes:
@@ -342,8 +344,11 @@ class GraphAxisEngine:
         device: Optional[str] = None,
     ) -> Path:
         scene, _ = heal_scene(scene_or_raw)
+        w_clamped = max(MIN_DIM, min(MAX_DIM, int(width)))
         aspect = scene.meta.width / max(scene.meta.height, 1)
-        h = height or max(16, int(round(width / aspect)))
+        h = max(MIN_DIM, min(MAX_DIM, int(height))) if height is not None else max(MIN_DIM, min(MAX_DIM, int(round(w_clamped / aspect))))
+        frame_ms = max(20, int(frame_ms))
+        hold_final_ms = max(20, int(hold_final_ms))
         order = sorted(range(len(scene.nodes)), key=lambda i: (scene.nodes[i].z, i))
         if len(order) > 120:
             step_idxs = sorted({int(round(i * (len(order) - 1) / 119)) for i in range(120)})
@@ -359,10 +364,10 @@ class GraphAxisEngine:
             step_data = scene.model_dump()
             for i, nd in enumerate(step_data["nodes"]):
                 nd["visible"] = scene.nodes[i].visible if i in enabled else 0.0
-            res = self.render(step_data, width=width, height=h, device=device)
+            res = self.render(step_data, width=w_clamped, height=h, device=device)
             frames.append(Image.fromarray(res.rgba, mode="RGBA").convert("P", palette=Image.Palette.ADAPTIVE, colors=256))
         if not frames:
-            frames.append(Image.new("P", (width, h)))
+            frames.append(Image.new("P", (w_clamped, h)))
         durations = [frame_ms] * len(frames)
         durations[-1] = hold_final_ms
         out_path = Path(out_gif)

@@ -11,6 +11,10 @@ pub const TILE_SIZE: usize = 16;
 pub const MAX_GAUSSIANS: usize = 16_384;
 pub const MAX_STEPS: u32 = 400;
 pub const MAX_DIM: u32 = 2048;
+pub const MAX_FIT_DIM: u32 = 512;
+pub const MAX_FIT_GAUSSIANS: usize = 8_192;
+pub const MAX_FIT_STEPS: u32 = 300;
+pub const MAX_TILE_ENTRIES: usize = 4_000_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Gaussian2D {
@@ -109,12 +113,13 @@ fn precompute_and_bin(
     tiles_x: usize,
     tiles_y: usize,
     min_alpha: f32,
-) -> (Vec<PrecompGaussian>, Vec<Vec<u32>>) {
+) -> Result<(Vec<PrecompGaussian>, Vec<Vec<u32>>), String> {
     let wf = width as f32;
     let hf = height as f32;
     let base = wf.min(hf);
     let mut pre = Vec::with_capacity(gaussians.len());
     let mut tiles: Vec<Vec<u32>> = vec![Vec::new(); tiles_x * tiles_y];
+    let mut total_entries: usize = 0;
 
     for (idx, g) in gaussians.iter().enumerate() {
         let alpha = if g.alpha.is_finite() { g.alpha.clamp(0.0, 1.0) } else { 0.0 };
@@ -174,6 +179,14 @@ fn precompute_and_bin(
         let min_ty = (y0.max(0.0) as usize / TILE_SIZE).min(tiles_y - 1);
         let max_ty = (y1.clamp(0.0, hf - 1.0) as usize / TILE_SIZE).min(tiles_y - 1);
 
+        let span_entries = (max_tx - min_tx + 1).saturating_mul(max_ty - min_ty + 1);
+        total_entries = total_entries.saturating_add(span_entries);
+        if total_entries > MAX_TILE_ENTRIES {
+            return Err(format!(
+                "2DGS tile bin budget exceeded ({total_entries} > {MAX_TILE_ENTRIES}); reduce Gaussian count or scale."
+            ));
+        }
+
         let id = idx as u32;
         for ty in min_ty..=max_ty {
             let row = ty * tiles_x;
@@ -196,7 +209,7 @@ fn precompute_and_bin(
         });
     }
 
-    (pre, tiles)
+    Ok((pre, tiles))
 }
 
 /// Rasterize a list of anisotropic 2D Gaussians using 16x16 tile binning and Rayon.
@@ -217,11 +230,11 @@ pub fn render_2dgs(
     let t0 = Instant::now();
     let tiles_x = (w + TILE_SIZE - 1) / TILE_SIZE;
     let tiles_y = (h + TILE_SIZE - 1) / TILE_SIZE;
-    let (pre, tiles) = precompute_and_bin(gaussians, w, h, tiles_x, tiles_y, 0.004);
+    let (pre, tiles) = precompute_and_bin(gaussians, w, h, tiles_x, tiles_y, 0.004)?;
     let bg = [
-        bg_rgb[0].clamp(0.0, 1.0),
-        bg_rgb[1].clamp(0.0, 1.0),
-        bg_rgb[2].clamp(0.0, 1.0),
+        if bg_rgb[0].is_finite() { bg_rgb[0].clamp(0.0, 1.0) } else { 0.0 },
+        if bg_rgb[1].is_finite() { bg_rgb[1].clamp(0.0, 1.0) } else { 0.0 },
+        if bg_rgb[2].is_finite() { bg_rgb[2].clamp(0.0, 1.0) } else { 0.0 },
     ];
 
     let tile_outputs: Vec<Vec<u8>> = (0..(tiles_x * tiles_y))
@@ -426,6 +439,11 @@ pub fn fit_2dgs(
     seed: u64,
 ) -> Result<SplatFitResult, String> {
     let (w, h) = validate_dims(width, height)?;
+    if width > MAX_FIT_DIM || height > MAX_FIT_DIM {
+        return Err(format!(
+            "2DGS fit dimensions {width}x{height} exceed safe limit {MAX_FIT_DIM}x{MAX_FIT_DIM}."
+        ));
+    }
     let expected_len = w * h * 4;
     if target_rgba.len() != expected_len {
         return Err(format!(
@@ -433,8 +451,8 @@ pub fn fit_2dgs(
             target_rgba.len()
         ));
     }
-    let n = n_gaussians.clamp(16, MAX_GAUSSIANS);
-    let n_steps = steps.clamp(1, MAX_STEPS);
+    let n = n_gaussians.clamp(16, MAX_FIT_GAUSSIANS);
+    let n_steps = steps.clamp(1, MAX_FIT_STEPS);
 
     let t0 = Instant::now();
     let wf = w as f32;
@@ -442,14 +460,39 @@ pub fn fit_2dgs(
     let base = wf.min(hf);
     let inv_wh = 1.0 / (w * h) as f32;
 
-    // Composite target against black if transparent, or read RGB directly
+    // Estimate opaque border background first so alpha<255 pixels composite cleanly
+    let mut bg_sum = [0.0f32; 3];
+    let mut bg_wt = 0.0f32;
+    for y in 0..h {
+        for x in 0..w {
+            if y == 0 || y == h - 1 || x == 0 || x == w - 1 {
+                let off = (y * w + x) * 4;
+                let a = target_rgba[off + 3] as f32 / 255.0;
+                if a > 0.01 {
+                    bg_sum[0] += (target_rgba[off] as f32 / 255.0) * a;
+                    bg_sum[1] += (target_rgba[off + 1] as f32 / 255.0) * a;
+                    bg_sum[2] += (target_rgba[off + 2] as f32 / 255.0) * a;
+                    bg_wt += a;
+                }
+            }
+        }
+    }
+    let bg_init = if bg_wt > 0.01 {
+        [bg_sum[0] / bg_wt, bg_sum[1] / bg_wt, bg_sum[2] / bg_wt]
+    } else {
+        [0.0, 0.0, 0.0]
+    };
     let mut target = Vec::with_capacity(w * h);
     for i in 0..(w * h) {
         let off = i * 4;
+        let a = target_rgba[off + 3] as f32 / 255.0;
+        let r = target_rgba[off] as f32 / 255.0;
+        let g = target_rgba[off + 1] as f32 / 255.0;
+        let b = target_rgba[off + 2] as f32 / 255.0;
         target.push([
-            target_rgba[off] as f32 / 255.0,
-            target_rgba[off + 1] as f32 / 255.0,
-            target_rgba[off + 2] as f32 / 255.0,
+            r * a + bg_init[0] * (1.0 - a),
+            g * a + bg_init[1] * (1.0 - a),
+            b * a + bg_init[2] * (1.0 - a),
         ]);
     }
     let bg = estimate_border_bg(&target, w, h);
@@ -548,7 +591,7 @@ pub fn fit_2dgs(
 
     for step in 0..n_steps {
         let gaussians = params_to_gaussians(&params);
-        let (pre, tiles) = precompute_and_bin(&gaussians, w, h, tiles_x, tiles_y, 0.004);
+        let (pre, tiles) = precompute_and_bin(&gaussians, w, h, tiles_x, tiles_y, 0.004)?;
 
         let grads = (0..(tiles_x * tiles_y))
             .into_par_iter()
@@ -821,5 +864,27 @@ mod tests {
     fn test_render_2dgs_rejects_oversized() {
         let res = render_2dgs(&[], MAX_DIM + 1, 64, [0.0, 0.0, 0.0], false);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn test_2dgs_edge_cases_transparent_solid_and_nan() {
+        // Empty + non-finite bg
+        let (empty, _) = render_2dgs(&[], 16, 16, [f32::NAN, f32::INFINITY, -1.0], false).expect("empty ok");
+        assert_eq!(empty.len(), 16 * 16 * 4);
+        // NaN Gaussian fields
+        let bad = vec![Gaussian2D {
+            x: f32::NAN, y: f32::INFINITY, sx: -5.0, sy: 0.0, theta: f32::NAN,
+            r: f32::NAN, g: 2.0, b: -1.0, alpha: f32::NAN,
+        }];
+        let (out_bad, _) = render_2dgs(&bad, 16, 16, [0.2, 0.2, 0.2], false).expect("nan guarded");
+        assert_eq!(out_bad.len(), 16 * 16 * 4);
+        // Transparent + solid input fit
+        let mut solid = vec![0u8; 16 * 16 * 4];
+        for px in solid.chunks_exact_mut(4) {
+            px[0] = 60; px[1] = 120; px[2] = 180; px[3] = 0; // fully transparent
+        }
+        let fit = fit_2dgs(&solid, 16, 16, 16, 10, 7).expect("transparent solid fit ok");
+        assert!(fit.psnr.is_finite());
+        assert_eq!(fit.rgba.len(), 16 * 16 * 4);
     }
 }

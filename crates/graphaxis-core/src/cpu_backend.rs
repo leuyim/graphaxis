@@ -31,7 +31,10 @@ pub fn render_cpu(
     let start = Instant::now();
     let w = width as usize;
     let h = height as usize;
-    let total = w * h;
+    let total = w
+        .checked_mul(h)
+        .filter(|&t| t > 0)
+        .ok_or_else(|| format!("Invalid CPU render dimensions {width}x{height}."))?;
     let aspect = width as f32 / height as f32;
     let bg = resolve_background(scene);
     let lights = resolve_lights(scene);

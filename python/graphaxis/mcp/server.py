@@ -216,6 +216,19 @@ class GraphAxisMCPServer:
         self.atom_store = VisualAtomStore(path=memory_path, url=qdrant_url)
         self.registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
 
+    def close(self) -> None:
+        for obj in (self.store, self.atom_store):
+            try:
+                obj.close()
+            except Exception:
+                pass
+
+    def __enter__(self) -> "GraphAxisMCPServer":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "render_graph":
             if not isinstance(args.get("gax"), str) or not args["gax"].strip():

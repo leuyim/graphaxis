@@ -33,10 +33,22 @@ pub fn apply_cinema_postfx(
     height: usize,
     meta: &SceneMeta,
 ) {
-    let total = width * height;
-    if hdr_rgb.len() != total || depth.len() != total || total == 0 {
+    let total = match width.checked_mul(height) {
+        Some(t) if t > 0 => t,
+        _ => return,
+    };
+    if hdr_rgb.len() != total || depth.len() != total {
         return;
     }
+
+    // 0. Sanitize any non-finite values so NaN/Inf cannot smear across Bloom/DoF
+    hdr_rgb.par_iter_mut().for_each(|px| {
+        for c in 0..3 {
+            if !px[c].is_finite() {
+                px[c] = 0.0;
+            }
+        }
+    });
 
     // 1. Depth-aware Bokeh DoF (12-tap Vogel disk)
     let dof_amt = if meta.dof.is_finite() { meta.dof.clamp(0.0, 1.0) } else { 0.0 };

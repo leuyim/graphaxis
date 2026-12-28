@@ -41,6 +41,9 @@ def _ensure_rgba_u8(arr: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(a)
 
 
+_REQUIRED_GAUSS_KEYS = ("x", "y", "sx", "sy", "theta", "r", "g", "b", "alpha")
+
+
 class GaussianAtom(BaseModel):
     """Resolution-independent 2D Gaussian Splatting representation of an image or sprite."""
 
@@ -59,9 +62,28 @@ class GaussianAtom(BaseModel):
 
     @classmethod
     def from_json(cls, raw: str) -> "GaussianAtom":
+        if not isinstance(raw, str) or len(raw.encode("utf-8", errors="ignore")) > 8 * 1024 * 1024:
+            raise ValueError("GaussianAtom JSON payload exceeds 8 MiB limit or is not a string.")
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("GaussianAtom JSON must decode to an object.")
+        for fkey in ("psnr", "ssim", "fit_ms"):
+            if fkey in data and (not isinstance(data[fkey], (int, float)) or not math.isfinite(float(data[fkey]))):
+                raise ValueError(f"Non-finite or invalid field '{fkey}' in GaussianAtom.")
+        bg = data.get("background", [])
+        if isinstance(bg, list):
+            for c in bg:
+                if not isinstance(c, (int, float)) or not math.isfinite(float(c)):
+                    raise ValueError("Non-finite value in GaussianAtom.background.")
+        gs = data.get("gaussians", [])
+        if not isinstance(gs, list) or len(gs) > 16_384:
+            raise ValueError("GaussianAtom.gaussians must be a list of at most 16384 items.")
+        for idx, g in enumerate(gs):
+            if not isinstance(g, dict):
+                raise ValueError(f"Gaussian[{idx}] must be an object.")
+            for k in _REQUIRED_GAUSS_KEYS:
+                if k not in g or not isinstance(g[k], (int, float)) or not math.isfinite(float(g[k])):
+                    raise ValueError(f"Gaussian[{idx}].{k} missing or non-finite.")
         return cls.model_validate(data)
 
     def recolor_oklch(
@@ -188,7 +210,15 @@ def fit_image_to_2dgs(
     """Fit an image into a resolution-independent 2D Gaussian Splatting atom on CPU."""
     src = _ensure_rgba_u8(rgba)
     orig_h, orig_w = src.shape[:2]
-    md = max(32, min(1024, int(max_dim)))
+    n_g = int(n_gaussians)
+    n_st = int(steps)
+    md = int(max_dim)
+    if not (16 <= n_g <= 8192):
+        raise ValueError(f"n_gaussians must be within [16, 8192], got {n_g}.")
+    if not (1 <= n_st <= 300):
+        raise ValueError(f"steps must be within [1, 300], got {n_st}.")
+    if not (32 <= md <= 512):
+        raise ValueError(f"max_dim must be within [32, 512], got {md}.")
 
     if max(orig_w, orig_h) > md:
         ratio = md / float(max(orig_w, orig_h))
@@ -245,8 +275,12 @@ def render_2dgs(
     """Render a `GaussianAtom` at any target resolution via the Rust tile rasterizer."""
     w = int(width if width is not None else atom.width)
     h = int(height if height is not None else atom.height)
-    bg_src = background if background is not None else tuple(atom.background[:3])
-    bg = (float(bg_src[0]), float(bg_src[1]), float(bg_src[2]))
+    if not (1 <= w <= 2048 and 1 <= h <= 2048):
+        raise ValueError(f"2DGS render dimensions {w}x{h} must be within [1, 2048].")
+    raw_bg = list(background) if background is not None else list(atom.background[:3])
+    while len(raw_bg) < 3:
+        raw_bg.append(0.0)
+    bg = tuple(float(c) if math.isfinite(float(c)) else 0.0 for c in raw_bg[:3])
     native = _get_native()
     out = native.render_2dgs_native(
         json.dumps(atom.gaussians),
@@ -269,6 +303,8 @@ def composite_2dgs_atom(
 ) -> np.ndarray:
     """Transform and alpha-composite a `GaussianAtom` onto any RGBA canvas."""
     base = _ensure_rgba_u8(base_rgba)
+    if not atom.gaussians:
+        return base.copy()
     h, w = base.shape[:2]
     moved = atom.transform(dx=dx, dy=dy, scale=scale, rot_deg=rot_deg)
     fg = render_2dgs(moved, width=w, height=h, transparent_bg=True)

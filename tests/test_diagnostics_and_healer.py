@@ -105,7 +105,7 @@ N rim z=0.24 type=sdf_circle r=0.553 fill=2
     assert ren_payload["warnings"]
     assert "syntax_reference" in ren_payload
     assert "rim (z=0.24)" in ren_payload["summary"]
-    assert graphaxis.__version__ == "1.0.0"
+    assert graphaxis.__version__ == "1.0.1"
 
 
 def test_healer_unpacks_bezier_and_capsule_point_pairs_and_renders_distinct_curves():

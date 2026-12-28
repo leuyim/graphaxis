@@ -21,6 +21,7 @@ from ..ir.parser import scene_to_gax
 from ..ir.schema import MAX_POLY_VERTS, MaterialDef, NodeDef, SceneGraph, SceneMeta, Transform2D
 
 _MAX_SVG_BYTES = 2 * 1024 * 1024
+_MAX_XML_DEPTH = 64
 _DANGEROUS_DTD_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
 _STRIP_TAGS = frozenset({"script", "foreignobject", "iframe", "object", "embed", "style", "image", "feimage", "a"})
 _HEX_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
@@ -231,7 +232,13 @@ def _parse_path_subpaths(d: str) -> list[tuple[list[tuple[float, float]], bool]]
         for _ in range(count):
             if i >= len(tokens) or tokens[i].isalpha():
                 return None
-            vals.append(float(tokens[i]))
+            try:
+                fv = float(tokens[i])
+            except ValueError:
+                return None
+            if not math.isfinite(fv):
+                return None
+            vals.append(fv)
             i += 1
         return vals
 
@@ -398,13 +405,29 @@ def svg_to_graph(
     if _local_tag(root.tag) != "svg":
         raise ValueError(f"Root XML element must be <svg>, got <{_local_tag(root.tag)}>.")
 
+    # Guard against deeply nested XML DoS bombs
+    stack: list[tuple[ET.Element, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > _MAX_XML_DEPTH:
+            raise ValueError(f"SVG exceeds maximum XML nesting depth of {_MAX_XML_DEPTH}.")
+        for ch in node:
+            stack.append((ch, depth + 1))
+
     max_n = max(1, min(1024, int(max_nodes)))
 
     # Parse viewBox / dimensions
     vb_min_x = vb_min_y = 0.0
     vb_w = vb_h = 0.0
     if "viewBox" in root.attrib:
-        vb_nums = [float(x) for x in _NUM_RE.findall(root.attrib["viewBox"])]
+        vb_nums = []
+        for x in _NUM_RE.findall(root.attrib["viewBox"]):
+            try:
+                fx = float(x)
+                if math.isfinite(fx):
+                    vb_nums.append(fx)
+            except ValueError:
+                pass
         if len(vb_nums) >= 4 and vb_nums[2] > 0 and vb_nums[3] > 0:
             vb_min_x, vb_min_y, vb_w, vb_h = vb_nums[:4]
     if vb_w <= 0 or vb_h <= 0:
