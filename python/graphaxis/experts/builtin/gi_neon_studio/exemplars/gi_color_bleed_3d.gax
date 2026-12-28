@@ -1,0 +1,10 @@
+META title="3D Radiance GI Color Bleed" width=768 height=768 style=cinematic_3d seed=29 ambient=0.20 grain=0.004 vignette=0.16 bloom=0.32 tonemap=aces exposure=1.10 mode=3d sky=night gi=1.35 background=#04060d
+CAM pos=0.0,0.92,2.75 look_at=0.0,0.42,0.0 fov=38
+P 0:#161e2e 1:#e2e8f0 2:#ff6a1a 3:#00d8ff 4:#f8fafc
+M 0:rough=0.42,metal=0.08,elev=0.1,emissive=0,opacity=1,bevel=0.02,pattern=grid 1:rough=0.68,metal=0.02,elev=0.2,emissive=0,opacity=1,bevel=0.02,tex=fabric,bump=0.12 2:rough=0.15,metal=0,elev=0.1,emissive=2.8,opacity=1,bevel=0.02 3:rough=0.15,metal=0,elev=0.1,emissive=2.8,opacity=1,bevel=0.02
+L 0:x=0.0,y=3.6,z=2.2,color=4,intensity=0.85,radius=6,kind=directional
+N floor z=0 type=sdf3d_plane ny=1 offset=0.0 fill=0 fill2=#2b384e mat=0
+N hero z=0 type=sdf3d_sphere px=0.0 py=0.48 pz=0.0 r=0.46 fill=1 mat=1
+N lamp_orange z=0 type=sdf3d_sphere px=-0.92 py=0.52 pz=0.12 r=0.20 fill=2 mat=2
+N lamp_cyan z=0 type=sdf3d_sphere px=0.92 py=0.52 pz=0.12 r=0.20 fill=3 mat=3
+N title z=1 type=text ty=-0.80 fill=4 content="3D RADIANCE GI" size=0.066 bold=true

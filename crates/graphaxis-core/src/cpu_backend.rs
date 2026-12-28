@@ -8,6 +8,7 @@ use crate::lighting::{
     shade_25d_hdr,
 };
 use crate::postfx;
+use crate::radiance;
 use crate::primitives::{
     eval_diffusion_curve, eval_gaussian2d, eval_noise_field, eval_procedural_surface,
     eval_sdf_world, smooth_min, smoothstep, world_to_local,
@@ -39,7 +40,8 @@ pub fn render_cpu(
     let grain = scene.meta.grain;
     let bloom = scene.meta.bloom.clamp(0.0, 2.0);
     let seed = scene.meta.seed;
-    let use_cinema = postfx::needs_cinema_postfx(&scene.meta);
+    let use_gi = scene.meta.gi.is_finite() && scene.meta.gi > 0.001;
+    let use_cinema = postfx::needs_cinema_postfx(&scene.meta) || use_gi;
 
     let mask_to_pos: HashMap<u32, usize> = nodes
         .iter()
@@ -48,8 +50,10 @@ pub fn render_cpu(
         .collect();
 
     // Nodes that are consumed strictly as CSG subtract/intersect targets? Keep normal painting unless hidden.
-    let render_row = |py: usize| -> (Vec<[f32; 3]>, Vec<f32>, Vec<u8>, Vec<u32>) {
+    let render_row = |py: usize| -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<f32>, Vec<f32>, Vec<u8>, Vec<u32>) {
         let mut row_hdr = vec![[0.0f32; 3]; w];
+        let mut row_em = vec![[0.0f32; 3]; if use_gi { w } else { 0 }];
+        let mut row_occ = vec![0.0f32; if use_gi { w } else { 0 }];
         let mut row_depth = vec![0.0f32; w];
         let mut row_normals = vec![0u8; w * 3];
         let mut row_masks = vec![0u32; w];
@@ -60,6 +64,8 @@ pub fn render_cpu(
             let mut depth = 0.0f32;
             let mut norm = [0.0f32, 0.0f32, 1.0f32];
             let mut mask = 0u32;
+            let mut em_px = [0.0f32; 3];
+            let mut occ_px = 0.0f32;
 
             for node in nodes {
                 if !node.visible || node.kind == "text" {
@@ -237,6 +243,16 @@ pub fn render_cpu(
                                 depth = node.z.clamp(0.0, 1.0);
                                 norm = n_vec;
                                 mask = node.mask_id;
+                                if use_gi {
+                                    if node.material.emissive > 0.05 {
+                                        let e_s = node.material.emissive * 2.1;
+                                        em_px = [albedo[0] * e_s, albedo[1] * e_s, albedo[2] * e_s];
+                                        occ_px = 0.0;
+                                    } else if opacity > 0.65 {
+                                        em_px = [0.0, 0.0, 0.0];
+                                        occ_px = 1.0;
+                                    }
+                                }
                             }
                         }
                     }
@@ -244,6 +260,10 @@ pub fn render_cpu(
             }
 
             row_hdr[px] = apply_post_process(rgb, wp, aspect, vignette, grain, seed);
+            if use_gi {
+                row_em[px] = em_px;
+                row_occ[px] = occ_px;
+            }
             row_depth[px] = depth;
             let ni = px * 3;
             row_normals[ni] = ((norm[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -251,7 +271,7 @@ pub fn render_cpu(
             row_normals[ni + 2] = ((norm[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             row_masks[px] = mask;
         }
-        (row_hdr, row_depth, row_normals, row_masks)
+        (row_hdr, row_em, row_occ, row_depth, row_normals, row_masks)
     };
 
     let rows: Vec<_> = if let Some(nt) = threads.filter(|&t| t > 0) {
@@ -278,13 +298,19 @@ pub fn render_cpu(
     };
 
     let mut hdr_rgb = Vec::with_capacity(total);
+    let mut em_map = Vec::with_capacity(if use_gi { total } else { 0 });
+    let mut occ_map = Vec::with_capacity(if use_gi { total } else { 0 });
     let mut depth = Vec::with_capacity(total);
     let mut normals = Vec::with_capacity(total * 3);
     let mut masks = Vec::with_capacity(total);
     let mut node_pixel_counts = vec![0u32; scene.nodes.len()];
 
-    for (rh, rd, rn, rm) in rows {
+    for (rh, rem, rocc, rd, rn, rm) in rows {
         hdr_rgb.extend_from_slice(&rh);
+        if use_gi {
+            em_map.extend_from_slice(&rem);
+            occ_map.extend_from_slice(&rocc);
+        }
         depth.extend_from_slice(&rd);
         normals.extend_from_slice(&rn);
         for &m in &rm {
@@ -295,6 +321,9 @@ pub fn render_cpu(
         masks.extend_from_slice(&rm);
     }
 
+    if use_gi {
+        radiance::apply_radiance_cascades_2d(&mut hdr_rgb, &em_map, &occ_map, w, h, scene.meta.gi);
+    }
     if use_cinema {
         postfx::apply_cinema_postfx(&mut hdr_rgb, &depth, w, h, &scene.meta);
     }

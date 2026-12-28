@@ -1,0 +1,1 @@
+N {{id}} z=0.5 type=sdf_capsule ax={{ax}} ay={{ay}} bx={{bx}} by={{by}} r={{r}} fill={{color}} mat=1 softness=0.004

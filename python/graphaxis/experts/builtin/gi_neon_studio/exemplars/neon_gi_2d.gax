@@ -1,0 +1,11 @@
+META title="Radiance Cascades 2D GI" width=768 height=768 style=cinematic_3d seed=19 ambient=0.14 grain=0.006 vignette=0.18 bloom=0.35 tonemap=aces exposure=1.05 gi=0.95 background=#04060d
+P 0:#060a14 1:#0e1726 2:#00f0ff 3:#ff2a85 4:#1e293b 5:#f8fafc
+M 0:rough=0.9,metal=0,elev=0,emissive=0,opacity=1,bevel=0 1:rough=0.2,metal=0,elev=0.1,emissive=1.8,opacity=1,bevel=0.02 2:rough=0.65,metal=0.05,elev=0.28,emissive=0,opacity=1,bevel=0.03,tex=metal,bump=0.18
+L 0:x=0.0,y=0.6,z=1.2,color=5,intensity=0.45,kind=directional
+N bg z=0 type=bg_grad fill=0 fill2=1 angle=-90 mat=0
+N pillar_l z=0.3 type=sdf_rbox tx=-0.34 ty=0.06 w=0.20 h=0.62 corner=0.04 fill=4 mat=2
+N pillar_r z=0.3 type=sdf_rbox tx=0.34 ty=0.06 w=0.20 h=0.62 corner=0.04 fill=4 mat=2
+N neon_l z=0.4 type=sdf_capsule ax=-0.62 ay=-0.24 bx=-0.62 by=0.40 r=0.030 fill=2 mat=1
+N neon_r z=0.4 type=sdf_capsule ax=0.62 ay=-0.24 bx=0.62 by=0.40 r=0.030 fill=3 mat=1
+N halo_ring z=0.45 type=sdf_ring tx=0.0 ty=0.08 r=0.18 thickness=0.022 fill=5 mat=1
+N title z=0.8 type=text ty=-0.78 fill=5 content="RADIANCE CASCADES GI" size=0.062 bold=true

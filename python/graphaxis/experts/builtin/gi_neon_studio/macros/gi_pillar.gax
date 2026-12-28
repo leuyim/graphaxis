@@ -1,0 +1,1 @@
+N {{id}} z=0.4 type=sdf_rbox tx={{tx}} ty={{ty}} w={{w}} h={{h}} corner=0.04 fill=#1e293b mat=2 softness=0.005

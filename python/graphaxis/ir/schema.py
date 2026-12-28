@@ -54,7 +54,7 @@ def gax_syntax_reference() -> str:
     """Return a compact, canonical `.gax` IR grammar reference for LLMs and agents."""
     return (
         "GAX IR (2D Cartesian [-1,1] y-up, higher z draws ON TOP; or 3D Raymarching PBR with META mode=3d):\n"
-        "Directives: META width= height= mode=2d|3d sky=studio|white_studio|sunset|cyber|night tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
+        "Directives: META width= height= mode=2d|3d sky=studio|white_studio|sunset|cyber|night gi=0..2 tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
         "CAM pos=x,y,z look_at=x,y,z fov=38 (3D mode) | P 0:#hex ... | "
         "M 0:rough=,metal=,elev=,opacity=,bevel=,tex=none|leather|metal|marble|carbon|water|wood|fabric,bump=,tex_scale=,ior=,transmission=,pattern=none|soccer|checker|stripes|grid | "
         "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
@@ -96,8 +96,9 @@ class SceneMeta(BaseModel):
     bloom_threshold: float = 0.72
     mode: str = "2d"
     sky: str = "studio"
+    gi: float = 0.0
 
-    @field_validator("ambient", "grain", "vignette", "bloom", "exposure", "dof", "focus_z", "bloom_threshold")
+    @field_validator("ambient", "grain", "vignette", "bloom", "exposure", "dof", "focus_z", "bloom_threshold", "gi")
     @classmethod
     def _finite_meta(cls, v: float, info) -> float:
         return _check_finite(v, f"meta.{info.field_name}")

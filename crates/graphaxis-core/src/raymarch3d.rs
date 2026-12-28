@@ -642,6 +642,7 @@ pub fn render_3d(
     let sky = scene.meta.sky.trim().to_ascii_lowercase();
     let ambient = scene.meta.ambient.clamp(0.05, 1.5);
     let seed = scene.meta.seed as f32;
+    let gi_strength = if scene.meta.gi.is_finite() { scene.meta.gi.clamp(0.0, 2.0) } else { 0.0 };
 
     let cam: Camera3D = scene.camera.clone().unwrap_or_default();
     let ro = V3::new(cam.pos[0], cam.pos[1], cam.pos[2]);
@@ -753,6 +754,79 @@ pub fn render_3d(
         // Emissive contribution
         if node.mat.emissive > 0.001 {
             col = col.add(albedo.mul(node.mat.emissive * 1.15));
+        }
+
+        // Deterministic 6-direction hemisphere Radiance GI colored light bounce (0 noise)
+        if allow_bounce && gi_strength > 0.001 {
+            let up_ref = if n.y.abs() > 0.9 { V3::new(1.0, 0.0, 0.0) } else { V3::new(0.0, 1.0, 0.0) };
+            let tan_u = n.cross(up_ref).norm();
+            let tan_v = n.cross(tan_u).norm();
+            let mut gi_acc = V3::new(0.0, 0.0, 0.0);
+            let tilt_c = 0.669f32; // cos(48 deg)
+            let tilt_s = 0.743f32; // sin(48 deg)
+            let dirs = [
+                n,
+                n.mul(tilt_c).add(tan_u.mul(tilt_s)).norm(),
+                n.mul(tilt_c).add(tan_u.mul(0.309 * tilt_s)).add(tan_v.mul(0.951 * tilt_s)).norm(),
+                n.mul(tilt_c).add(tan_u.mul(-0.809 * tilt_s)).add(tan_v.mul(0.588 * tilt_s)).norm(),
+                n.mul(tilt_c).add(tan_u.mul(-0.809 * tilt_s)).add(tan_v.mul(-0.588 * tilt_s)).norm(),
+                n.mul(tilt_c).add(tan_u.mul(0.309 * tilt_s)).add(tan_v.mul(-0.951 * tilt_s)).norm(),
+            ];
+            let gi_ro = hit_pos.add(n.mul(0.025));
+            for gdir in dirs {
+                let mut gt = 0.03f32;
+                let mut hit_gi = false;
+                for _ in 0..14 {
+                    let gp = gi_ro.add(gdir.mul(gt));
+                    let (gd, gi_i) = map_scene(gp, &nodes, &ico);
+                    if gd < 0.008 {
+                        if let Some(gidx) = gi_i {
+                            if gidx != hit_idx {
+                                let gn = &nodes[gidx];
+                                let falloff = 1.0 / (1.0 + 0.35 * gt * gt);
+                                let rad_scale = (0.45 + gn.mat.emissive * 2.2) * falloff;
+                                gi_acc = gi_acc.add(V3::new(
+                                    gn.color[0] * rad_scale,
+                                    gn.color[1] * rad_scale,
+                                    gn.color[2] * rad_scale,
+                                ));
+                                hit_gi = true;
+                            }
+                        }
+                        break;
+                    }
+                    gt += gd.max(0.06);
+                    if gt > 5.0 {
+                        break;
+                    }
+                }
+                if !hit_gi {
+                    let s_ibl = sample_sky_ibl(gdir, &sky, [bg[0], bg[1], bg[2]]);
+                    gi_acc = gi_acc.add(s_ibl.mul(0.28));
+                }
+            }
+            let gi_avg = gi_acc.mul((1.0 / 6.0) * gi_strength * 1.15 * (1.0 - metal * 0.75));
+            col = col.add(V3::new(albedo.x * gi_avg.x, albedo.y * gi_avg.y, albedo.z * gi_avg.z));
+            // Add soft proximity radiance bounce from emissive scene spheres/objects
+            for (ei, en) in nodes.iter().enumerate() {
+                if ei == hit_idx || en.is_csg_consumed || en.mat.emissive <= 0.15 {
+                    continue;
+                }
+                let to_e = en.pos.sub(hit_pos);
+                let dist = to_e.len().max(0.12);
+                if dist < 4.5 {
+                    let edir = to_e.mul(1.0 / dist);
+                    let wrap = (n.dot(edir) * 0.5 + 0.5).max(0.0).powf(1.2);
+                    if wrap > 0.02 {
+                        let atten = en.mat.emissive * gi_strength * 0.85 / (1.0 + 1.35 * dist * dist);
+                        col = col.add(V3::new(
+                            albedo.x * en.color[0] * atten * wrap,
+                            albedo.y * en.color[1] * atten * wrap,
+                            albedo.z * en.color[2] * atten * wrap,
+                        ));
+                    }
+                }
+            }
         }
 
         // Specular IBL + 1-bounce deterministic reflection

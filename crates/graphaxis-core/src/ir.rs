@@ -47,6 +47,8 @@ pub struct SceneMeta {
     pub mode: String,
     #[serde(default = "default_sky")]
     pub sky: String,
+    #[serde(default)]
+    pub gi: f32,
 }
 
 impl Default for SceneMeta {
@@ -69,6 +71,7 @@ impl Default for SceneMeta {
             bloom_threshold: default_bloom_threshold(),
             mode: default_mode(),
             sky: default_sky(),
+            gi: 0.0,
         }
     }
 }
@@ -337,6 +340,7 @@ impl SceneGraph {
         check_finite("meta.dof", self.meta.dof)?;
         check_finite("meta.focus_z", self.meta.focus_z)?;
         check_finite("meta.bloom_threshold", self.meta.bloom_threshold)?;
+        check_finite("meta.gi", self.meta.gi)?;
 
         for m in &self.materials {
             check_finite("material.roughness", m.roughness)?;

@@ -1,0 +1,34 @@
+id: gi_neon_studio
+version: "1.0.0"
+name: "Radiance Cascades GI & Neon Lighting Studio"
+description: "Zero-noise real-time Global Illumination (Radiance Cascades in 2D and 6-direction colored bounce in 3D), neon light tubes, soft occlusion GI shadows, and Cornell-style color bleeding."
+license: MIT
+style_dna:
+  preset: cinematic_3d
+  palette_hints: ["#04060d", "#0f172a", "#00f0ff", "#ff2a85", "#ff8a1f", "#f8fafc"]
+  ambient: 0.16
+  grain: 0.005
+  vignette: 0.18
+  bloom: 0.36
+directives:
+  - "Set META gi=1.0..1.4 tonemap=aces bloom=0.35 for real-time zero-noise Radiance Cascades Global Illumination."
+  - "In 2D, give light sources mat emissive=1.8..2.6 and solid opaque blockers emissive=0 to cast crisp colored GI shadows."
+  - "In 3D (mode=3d), place bright emissive spheres/bars near matte white surfaces to produce physical colored light bounce."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.80
+  max_occluded_ratio: 0.25
+macros:
+  - name: neon_tube
+    file: macros/neon_tube.gax
+    description: "Emissive rounded neon bar acting as a Radiance Cascades area light"
+  - name: gi_pillar
+    file: macros/gi_pillar.gax
+    description: "Opaque matte occluder casting soft directional GI shadow"
+exemplars:
+  - id: neon_gi_2d
+    file: exemplars/neon_gi_2d.gax
+    tags: ["gi", "radiance", "cascades", "neon", "glow", "shadow", "2d", "cyberpunk", "wow"]
+  - id: gi_color_bleed_3d
+    file: exemplars/gi_color_bleed_3d.gax
+    tags: ["gi", "3d", "cornell", "color_bleed", "radiance", "neon", "bounce", "studio", "pbr"]

@@ -29,6 +29,8 @@ _EDIT_FLOAT_FIELDS = (
     "exposure",
     "warmth",
     "contrast",
+    "hue_shift",
+    "saturation",
     "blur_radius",
     "dx",
     "dy",
@@ -44,11 +46,11 @@ def edit_ops_reference() -> str:
     return (
         "EditOp JSON (use exact key 'color', NOT 'to'):\n"
         "- recolor: {op:'recolor', regions:[0,1] or ['R0','R1'], position?, color:'#hex', "
-        "source_color?:'#hex', tolerance?:0.32, strength?:1.0, feather_px?:2.5} "
-        "(tip: pass source_color + tolerance to avoid bleeding onto unrelated colors like white panels!)\n"
-        "- relight: {op:'relight', regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, strength?:1.0}\n"
+        "source_color?:'#hex', tolerance?:0.30, strength?:1.0, feather_px?:2.5}\n"
+        "- relight: {op:'relight', regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, "
+        "hue_shift?:0.0, saturation?:1.0, color?:'#hex', strength?:1.0}\n"
         "- bokeh: {op:'bokeh', regions:[fg_ids], blur_radius?:10.0}\n"
-        "- replace_bg: {op:'replace_bg', regions:[fg_ids], bg_color?:'#hex', bg_scene?:'.gax'}\n"
+        "- replace_bg: {op:'replace_bg', regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), bg_color?:'#hex', bg_scene?:'.gax'}\n"
         "- inpaint: {op:'inpaint', regions:[hole_ids]}\n"
         "- warp: {op:'warp', regions:[id], dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
         "- overlay: {op:'overlay', overlay_scene:'.gax'}"
@@ -78,6 +80,8 @@ class EditOp:
     exposure: float = 0.0
     warmth: float = 0.0
     contrast: float = 1.0
+    hue_shift: float = 0.0
+    saturation: float = 1.0
     blur_radius: float = 10.0
     dx: float = 0.0
     dy: float = 0.0
@@ -137,11 +141,19 @@ class EditOp:
         if "auto_inpaint" in data and data["auto_inpaint"] is not None:
             kwargs["auto_inpaint"] = bool(data["auto_inpaint"])
         for ffield in _EDIT_FLOAT_FIELDS:
-            if ffield in data and data[ffield] is not None:
+            raw_fv = data.get(ffield)
+            if raw_fv is None and ffield == "hue_shift":
+                for alias in ("hue", "hue_deg"):
+                    if data.get(alias) is not None:
+                        raw_fv = data[alias]
+                        break
+            elif raw_fv is None and ffield == "saturation" and data.get("sat") is not None:
+                raw_fv = data["sat"]
+            if raw_fv is not None:
                 try:
-                    fv = float(data[ffield])
+                    fv = float(raw_fv)
                 except (TypeError, ValueError) as exc:
-                    raise ValueError(f"Invalid float for EditOp.{ffield}: {data[ffield]!r}") from exc
+                    raise ValueError(f"Invalid float for EditOp.{ffield}: {raw_fv!r}") from exc
                 if not math.isfinite(fv):
                     raise ValueError(f"Non-finite float for EditOp.{ffield}: {fv}")
                 kwargs[ffield] = fv
@@ -251,6 +263,15 @@ class HybridImageEditor:
                 total_edited |= alpha_m > 1e-3
 
             elif kind == "relight":
+                if (
+                    abs(float(op.exposure)) < 1e-4
+                    and abs(float(op.warmth)) < 1e-4
+                    and abs(float(op.contrast) - 1.0) < 1e-4
+                    and abs(float(op.hue_shift)) < 0.01
+                    and abs(float(op.saturation) - 1.0) < 0.005
+                    and op.color is None
+                ):
+                    warnings.append("relight: no non-neutral lighting/hue/color parameters provided.")
                 mask_b = self._resolve_mask(op) if (op.regions is not None or op.position is not None) else np.ones((h, w), dtype=bool)
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
                 rgb_f = cur[..., :3].astype(np.float32) / 255.0
@@ -259,7 +280,16 @@ class HybridImageEditor:
                 warm = float(op.warmth) * 0.15
                 lit[..., 0] += warm
                 lit[..., 2] -= warm
-                blend = (rgb_f * (1.0 - alpha_m[..., None]) + np.clip(lit, 0.0, 1.0) * alpha_m[..., None])
+                lit = np.clip(lit, 0.0, 1.0)
+                if abs(float(op.hue_shift)) > 0.01 or abs(float(op.saturation) - 1.0) > 0.005:
+                    ok_l = rgb_to_oklch_array((lit * 255.0 + 0.5).astype(np.uint8))
+                    ok_l[..., 1] = np.clip(ok_l[..., 1] * max(0.0, float(op.saturation)), 0.0, 0.45)
+                    ok_l[..., 2] = (ok_l[..., 2] + float(op.hue_shift)) % 360.0
+                    lit = np.clip(oklch_to_rgb_array(ok_l), 0.0, 1.0)
+                if op.color is not None:
+                    tint_rgb = parse_color_rgba(op.color, [], (1.0, 0.85, 0.7, 1.0))[:3][None, None, :]
+                    lit = np.clip(lit * 0.65 + tint_rgb * 0.35, 0.0, 1.0)
+                blend = rgb_f * (1.0 - alpha_m[..., None]) + lit * alpha_m[..., None]
                 cur[..., :3] = np.where(
                     (alpha_m > 1e-3)[..., None],
                     (np.clip(blend, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8),
@@ -283,14 +313,25 @@ class HybridImageEditor:
                 total_edited |= (bg_w[..., 0] > 1e-3)
 
             elif kind == "replace_bg":
-                fg_mask = self._resolve_mask(op)
-                if not np.any(fg_mask):
-                    warnings.append("replace_bg skipped: no foreground region selected.")
+                if op.regions is not None or op.position is not None:
+                    fg_mask = self._resolve_mask(op)
+                elif op.source_color:
+                    src_rgba = parse_color_rgba(op.source_color, [], (0.3, 0.6, 0.3, 1.0))
+                    src_rgb = src_rgba[:3][None, None, :]
+                    pix_rgb = cur[..., :3].astype(np.float32) / 255.0
+                    dist_rgb = np.linalg.norm(pix_rgb - src_rgb, axis=-1) / math.sqrt(3.0)
+                    tol = float(op.tolerance) if float(op.tolerance) > 0.0 else 0.30
+                    tol = max(0.02, min(1.0, tol))
+                    fg_mask = dist_rgb > tol
+                else:
+                    fg_mask = np.zeros((h, w), dtype=bool)
+                if not np.any(fg_mask) and not op.source_color:
+                    warnings.append("replace_bg skipped: no foreground region or source_color selected.")
                     continue
                 if op.bg_scene is not None:
                     bg_rgba = engine.render(op.bg_scene, width=w, height=h).rgba[..., :3].astype(np.float32)
                 else:
-                    col = parse_color_rgba(op.bg_color or "#0f172a", [], (0.06, 0.09, 0.16, 1.0))[:3] * 255.0
+                    col = parse_color_rgba(op.bg_color or op.color or "#0f172a", [], (0.06, 0.09, 0.16, 1.0))[:3] * 255.0
                     bg_rgba = np.broadcast_to(col[None, None, :], (h, w, 3)).astype(np.float32)
                 fg_w = _feather_mask(fg_mask, op.feather_px)[..., None]
                 comp = bg_rgba * (1.0 - fg_w) + cur[..., :3].astype(np.float32) * fg_w

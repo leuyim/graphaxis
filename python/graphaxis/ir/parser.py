@@ -350,6 +350,8 @@ def scene_to_gax(scene: SceneGraph) -> str:
         meta_toks.append(f"mode={m.mode}")
     if m.sky and m.sky != "studio":
         meta_toks.append(f"sky={m.sky}")
+    if m.gi > 0.0:
+        meta_toks.append(f"gi={m.gi:.6g}")
     lines.append(" ".join(meta_toks))
     if scene.camera is not None:
         cp = scene.camera.pos

@@ -7,6 +7,7 @@ pub mod layout;
 pub mod lighting;
 pub mod postfx;
 pub mod primitives;
+pub mod radiance;
 pub mod raymarch3d;
 
 pub use gpu_backend::{probe_gpu_devices, GpuAdapterInfo};

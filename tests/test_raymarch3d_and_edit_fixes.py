@@ -109,7 +109,7 @@ N n1 z=0 type=sdf3d_cone px=0.85 py=0.45 pz=0.8 r=0.22 h=0.55 fill=#eab308
     res = GraphAxisEngine(device="cpu").render(sc2)
     assert res.audit.render_device == "rust-raymarch3d"
     assert res.audit.nodes_visible == 8, res.audit.node_audits
-    assert graphaxis.__version__ == "0.6.0"
+    assert graphaxis.__version__ == "0.7.0"
 
 
 def test_studio_3d_expert_pack_soccer_and_sculpture():
