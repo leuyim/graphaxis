@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build wheel and source tarball
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          python -m pip install --upgrade pip
+          pip install maturin
+          maturin build --release --out dist --compatibility off
+          git archive --format=tar.gz --prefix="graphaxis-${TAG#v}/" -o "dist/graphaxis-${TAG#v}.tar.gz" HEAD
+          (cd dist && sha256sum *.whl *.tar.gz > SHA256SUMS)
+          ls -la dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --title "GraphAxis $TAG" \
+            --generate-notes

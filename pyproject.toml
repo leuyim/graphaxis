@@ -4,9 +4,9 @@ build-backend = "maturin"
 
 [project]
 name = "graphaxis"
-version = "0.1.0"
+version = "0.2.0"
 description = "Cartesian, graph-indexed, zero-diffusion graphics engine for LLMs with GPU/CPU dual backends and multi-channel outputs"
-readme = "spec/GRAPH_IR_v1.md"
+readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
@@ -15,6 +15,11 @@ dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/leuyim/graphaxis"
+Repository = "https://github.com/leuyim/graphaxis"
+Issues = "https://github.com/leuyim/graphaxis/issues"
 
 [project.optional-dependencies]
 qdrant = ["qdrant-client>=1.11"]
