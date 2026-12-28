@@ -118,10 +118,12 @@ GraphAxis stays **100% deterministic and `0 MB VRAM` in its core**, while lettin
 - **Path B** — `.gax` Director → optional micro-refiner + LoRA → crisp text re-stamp.
 - **Path A** — Guaranteed `0 VRAM` pure-Rust fallback (reusing Stage-D geometry buffers in `0 ms` if a refiner fails), enhanced with wrap-diffuse **Subsurface Scattering (SSS)**, world-space **stone/grain micro-detail**, and **`golden_hour` / `blue_hour`** skies.
 
-#### First Official Landmark Module: `arcos_queretaro` (Los Arcos de Querétaro, Mexico — `0 MB VRAM`)
-<p align="center"><img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro rendered by GraphAxis v1.4.0" width="540"></p>
+#### Official Built-In Landmark Modules (`0 MB VRAM`, Pure-Rust BVH PBR Path A)
 
-*Procedural glTF 2.0 `.glb` (`185.4 KiB`) rendered at `800×520` on CPU (`0 MB VRAM`): **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)**.*
+| `arcos_queretaro` (Querétaro, Mexico · `185.4 KiB`) | `eiffel_tower` (Paris, France · `682.4 KiB`) |
+| :---: | :---: |
+| <img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro" width="420"> | <img src="docs/assets/reality_eiffel_tower.png" alt="Tour Eiffel Paris" width="260"> |
+| `800×520` CPU: **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)** | `640×800` CPU: **`40.99 ms` (`ultra_fast`)** · **`54.04 ms` (`balanced`)** · **`77.07 ms` (`studio_max`)** |
 
 ```python
 from graphaxis import LoraAdapter, PhotoRealismCascade, RefinerConfig, UniversalPhotoRefiner
@@ -215,7 +217,7 @@ Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (
 
 ## 7 Unified Pillars
 
-1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`127` pytest + `9` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
+1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`128` pytest + `9` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
 2. **Dual `graph2img` Renderer (`rust-wgpu` / `rust-cpu` / `python-numpy`)** — **16 2D primitives** (including `sdf_ring`, `sdf_arc`, `diffusion_curve`), **8 3D PBR raymarching primitives** (`MODE 3D` Cook-Torrance GGX, IQ soft shadows, SDF AO, reflections & Fresnel glass refraction), **zero-noise 2D/3D Radiance Cascades GI**, HDR ACES/Reinhard + Bokeh DoF + Bloom, **6 blend modes**, **7 procedural PBR textures + bump**, embedded DejaVu fonts, XML-safe SVG & GIF timelapse, and **4 aligned channels (`RGB + Depth + Normals + Masks`)**.
 3. **Pure-Rust 2DGS + `img2graph` + Non-Destructive Editor** — tile-based `16×16` **2D Gaussian Splatting** rasterizer & differentiable Adam optimizer (`fit_image_to_2dgs` / `render_2dgs` / `composite_2dgs_atom` / `.recolor_oklch`), Lab+XY region segmentation (no SAM/DINO), `SSIM / PSNR / Delta-E` verification, selective OKLCH recolor (`source_color` + `tolerance`), `relight`, `replace_bg`, bokeh, harmonic inpaint, warp, and overlays.
 4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `occluded_by` identification, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
@@ -233,7 +235,7 @@ Starting with `v0.2.4`, GitHub Releases ship prebuilt `cp310-abi3` wheels (compa
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.4.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.1-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)

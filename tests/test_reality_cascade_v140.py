@@ -21,6 +21,7 @@ from graphaxis import (
     UniversalPhotoRefiner,
     VisualAtomStore,
     generate_arcos_queretaro_glb,
+    generate_eiffel_tower_glb,
 )
 from graphaxis.mcp.server import TOOL_SCHEMAS, GraphAxisMCPServer
 from graphaxis.plugins.refiner import _apply_lora_prompt
@@ -28,10 +29,11 @@ from graphaxis.server.app import create_app
 
 
 def test_version_and_builtin_arcos_queretaro():
-    assert graphaxis.__version__ == "1.4.0"
+    assert graphaxis.__version__ == "1.4.1"
     reg = RealityModuleRegistry()
     mods = reg.list_modules()
-    assert any(m.module_id == "arcos_queretaro" for m in mods)
+    ids = {m.module_id for m in mods}
+    assert {"arcos_queretaro", "eiffel_tower"}.issubset(ids)
     arcos = reg.get("arcos_queretaro")
     assert arcos is not None
     assert arcos.summary()["capabilities"]["has_mesh3d"] is True
@@ -44,6 +46,39 @@ def test_version_and_builtin_arcos_queretaro():
     glb = generate_arcos_queretaro_glb()
     assert glb[:4] == b"glTF"
     assert 10_000 < len(glb) < 1_000_000
+
+
+def test_builtin_eiffel_tower_module_and_cascade():
+    reg = RealityModuleRegistry()
+    eiffel = reg.get("eiffel_tower")
+    assert eiffel is not None
+    hits = reg.search("paris eiffel")
+    assert len(hits) >= 1 and hits[0].module_id == "eiffel_tower"
+    glb = generate_eiffel_tower_glb()
+    assert glb[:4] == b"glTF"
+    assert 50_000 < len(glb) < 1_500_000
+
+    # Path A zero-VRAM renders across golden_hour and blue_hour
+    cascade = PhotoRealismCascade()
+    r_gh = cascade.render(module_id="eiffel_tower", preset="golden_hour", width=160, height=200, quality="ultra_fast")
+    r_bh = cascade.render(module_id="eiffel_tower", preset="blue_hour", width=160, height=200, quality="ultra_fast")
+    assert r_gh.path_used == "A" and r_bh.path_used == "A"
+    assert np.any(r_gh.masks == 1)
+    assert not np.array_equal(r_gh.rgba, r_bh.rgba)
+
+    # Path D with mock refiner verifies LoRA trigger injection
+    seen_prompt: dict[str, str] = {}
+
+    def mock_ref(*, prompt, rgba, **_kw):
+        seen_prompt["p"] = prompt
+        return rgba
+
+    res_d = PhotoRealismCascade(
+        refiner=UniversalPhotoRefiner(RefinerConfig(provider="custom"), custom_fn=mock_ref)
+    ).render(module_id="eiffel_tower", preset="golden_hour", width=160, height=200, quality="ultra_fast")
+    assert res_d.path_used == "D"
+    assert "eiffel_tower_paris_v1" in res_d.loras_applied
+    assert "wrought iron lattice" in seen_prompt["p"].lower()
 
 
 def test_parametric_mesh3d_plugin_contract_and_new_skies():

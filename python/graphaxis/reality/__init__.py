@@ -12,6 +12,11 @@ from .cascade import (
     PhotoCascadeResult,
     PhotoRealismCascade,
 )
+from .eiffel_tower import (
+    EIFFEL_TOWER_GAX,
+    build_eiffel_tower_module,
+    generate_eiffel_tower_glb,
+)
 from .module import RealityModule, RealityModuleRegistry
 
 __all__ = [
@@ -25,4 +30,7 @@ __all__ = [
     "ARCOS_QUERETARO_GAX",
     "generate_arcos_queretaro_glb",
     "build_arcos_queretaro_module",
+    "EIFFEL_TOWER_GAX",
+    "generate_eiffel_tower_glb",
+    "build_eiffel_tower_module",
 ]

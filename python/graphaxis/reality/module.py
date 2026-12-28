@@ -170,8 +170,10 @@ class RealityModuleRegistry:
         self._modules: dict[str, RealityModule] = {}
         if preload_builtins:
             from .arcos_queretaro import build_arcos_queretaro_module
+            from .eiffel_tower import build_eiffel_tower_module
 
             self.register(build_arcos_queretaro_module())
+            self.register(build_eiffel_tower_module())
 
         for d in extra_dirs or []:
             self.load_directory(d)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene
@@ -40,6 +40,7 @@ from .plugins import (
 )
 from .reality import (
     ARCOS_QUERETARO_GAX,
+    EIFFEL_TOWER_GAX,
     CascadePath,
     CascadeStepTrace,
     ParametricMesh3DPlugin,
@@ -48,7 +49,9 @@ from .reality import (
     RealityModule,
     RealityModuleRegistry,
     build_arcos_queretaro_module,
+    build_eiffel_tower_module,
     generate_arcos_queretaro_glb,
+    generate_eiffel_tower_glb,
 )
 from .memory import (
     GraphMemoryStore,
@@ -135,6 +138,9 @@ __all__ = [
     "ARCOS_QUERETARO_GAX",
     "generate_arcos_queretaro_glb",
     "build_arcos_queretaro_module",
+    "EIFFEL_TOWER_GAX",
+    "generate_eiffel_tower_glb",
+    "build_eiffel_tower_module",
     "DualVerifier",
     "RefinementSession",
     "GraphMemoryStore",

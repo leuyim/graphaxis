@@ -21,14 +21,21 @@ flowchart LR
 
 ---
 
-## Built-In Reference Module: `arcos_queretaro`
+## Built-In Reference Modules
 
-**Los Arcos de Querétaro (Acueducto de Querétaro, México)**:
+### 1. `arcos_queretaro` — Los Arcos de Querétaro (Mexico)
 - Procedural glTF 2.0 `.glb` builder (`generate_arcos_queretaro_glb()`, `185.4 KiB`) with stepped plinths, beveled piers, pilasters, impost capitals, semicircular masonry arches, protruding voussoirs, cornice, and aqueduct water channel.
 - Presets: `golden_hour`, `blue_hour`, `wide_aerial`.
 - Pure-math CPU Path A latency (`800×520`): **`40.27 ms` (`ultra_fast`)**, **`55.08 ms` (`balanced`)**, **`75.10 ms` (`studio_max`)** — `0 MB VRAM`.
 - Declarative LoRA slot (`arcos_queretaro_cantera_v1`) automatically injected if a FLUX/ComfyUI/A1111 refiner is attached.
 - `.gax` fallback scene (`ARCOS_QUERETARO_GAX`).
+
+### 2. `eiffel_tower` — Tour Eiffel (Paris, France)
+- Procedural glTF 2.0 `.glb` builder (`generate_eiffel_tower_glb()`, `682.4 KiB`) with stepped stone foundation piers, 4 curved wrought-iron corner legs with diagonal X-bracing, 4 semicircular decorative arches, cantilevered 1st/2nd/3rd observation decks with parapet railings, tapered upper lattice spire, lantern cupola, and broadcast mast.
+- Presets: `golden_hour`, `blue_hour`, `wide_aerial`.
+- Pure-math CPU Path A latency (`640×800`): **`40.99 ms` (`ultra_fast`)**, **`54.04 ms` (`balanced`)**, **`77.07 ms` (`studio_max`)** — `0 MB VRAM`.
+- Declarative LoRA slot (`eiffel_tower_paris_v1`) automatically injected if a FLUX/ComfyUI/A1111 refiner is attached.
+- `.gax` fallback scene (`EIFFEL_TOWER_GAX`).
 
 ---
 

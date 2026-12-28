@@ -110,10 +110,12 @@ GraphAxis mantiene el núcleo **100% determinista y `0 MB VRAM`**, permitiendo c
 - **Camino B** — Director `.gax` → refinador opcional + LoRA → re-estampado de texto nítido.
 - **Camino A** — Fallback garantizado **`0 VRAM`** en Rust puro (reutiliza los buffers 3D de D en `0 ms` si falla el refinador), ahora con **Subsurface Scattering (SSS)**, **micro-detalle de piedra/grano 3D** y cielos **`golden_hour` / `blue_hour`**.
 
-#### Primer Módulo Oficial: `arcos_queretaro` (Los Arcos de Querétaro, México — `0 MB VRAM`)
-<p align="center"><img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro renderizado por GraphAxis v1.4.0" width="540"></p>
+#### Módulos Oficiales Integrados (`0 MB VRAM`, Camino A BVH PBR en Rust puro)
 
-*`.glb` procedural (`185.4 KiB`) renderizado en `800×520` CPU (`0 MB VRAM`): **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)**.*
+| `arcos_queretaro` (Querétaro, México · `185.4 KiB`) | `eiffel_tower` (París, Francia · `682.4 KiB`) |
+| :---: | :---: |
+| <img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro" width="420"> | <img src="docs/assets/reality_eiffel_tower.png" alt="Tour Eiffel Paris" width="260"> |
+| `800×520` CPU: **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)** | `640×800` CPU: **`40.99 ms` (`ultra_fast`)** · **`54.04 ms` (`balanced`)** · **`77.07 ms` (`studio_max`)** |
 
 ```python
 from graphaxis import LoraAdapter, PhotoRealismCascade, RefinerConfig, UniversalPhotoRefiner
@@ -209,7 +211,7 @@ Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--p
 ### Opción A — Ruedas precompiladas (`cp310-abi3`, 5 segundos)
 Desde `v0.2.4`, cada Release incluye wheels precompilados (compatibles con Python **3.10 – 3.14**) para **Linux `x86_64`**, **Linux `aarch64`**, **macOS `arm64`** y **Windows `x64`**:
 ```bash
-pip install graphaxis-1.4.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.1-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces
@@ -243,7 +245,7 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 - **9 Expert Packs integrados (`.gpack`):** `marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`.
 - **13 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d`, `compose_2dgs` y **`render_reality_module`**; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
 - **Endpoints REST (`FastAPI`):** `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, `/v1/graph/select_regions`, **`/v1/reality/modules`** y **`/v1/reality/render`** con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
-- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **127 pruebas pytest** y **9 unit tests en Rust** (0 warnings).
+- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **128 pruebas pytest** y **9 unit tests en Rust** (0 warnings).
 - **Open WebUI:** *Admin → Settings → Images → OpenAI* apuntando a `http://127.0.0.1:8787/v1` (modelo `graphaxis`).
 - **n8n:** nodo HTTP Request `POST http://127.0.0.1:8787/v1/images/generations` con `{"demo":"02_marketing_poster","size":"864x1080","n":1}`.
 - **Ollama / `llama.cpp` / vLLM / FastAPI:** `graphaxis gen "atardecer sobre montañas" -o sunset.png --provider ollama --model qwen2.5:14b --expert illustration_landscape:1.0`.
