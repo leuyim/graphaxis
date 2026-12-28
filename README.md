@@ -172,7 +172,7 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 ## Plug-and-Play Ecosystem Integrations
 
 ### MCP Server (`Claude Desktop` / `Cursor` / `Windsurf` / `Smithery`)
-Includes ready-to-use [`smithery.yaml`](smithery.yaml) and [directory snippets](docs/MCP_DIRECTORIES.md):
+Includes ready-to-use [`smithery.yaml`](smithery.yaml), [directory snippets](docs/MCP_DIRECTORIES.md), and MCP directory listings ([Glama MCP Directory](https://glama.ai/mcp/servers) · [Smithery](https://smithery.ai)):
 ```json
 {
   "mcpServers": {
