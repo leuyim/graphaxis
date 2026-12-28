@@ -1,0 +1,288 @@
+"""Stdio JSON-RPC 2.0 MCP Server exposing GraphAxis tools to Claude/Cursor/Antigravity/n8n."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import sys
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+from PIL import Image
+
+from ..edit import EditOp, HybridImageEditor
+from ..engine.router import GraphAxisEngine
+from ..experts import ExpertRegistry, stack_experts
+from ..img2graph import image_to_graph
+from ..ir import apply_patch, heal_scene, scene_to_gax
+from ..memory import GraphMemoryStore
+from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+
+TOOL_SCHEMAS: list[dict[str, Any]] = [
+    {
+        "name": "render_graph",
+        "description": "Render a compact `.gax` Cartesian scene graph to PNG (plus optional SVG and audit summary).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gax": {"type": "string"},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+                "device": {"type": "string", "enum": ["auto", "gpu", "cpu", "npu"], "default": "auto"},
+                "include_svg": {"type": "boolean", "default": False},
+            },
+            "required": ["gax"],
+        },
+    },
+    {
+        "name": "patch_graph",
+        "description": "Apply differential PATCH commands to a `.gax` scene graph and re-render immediately.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gax": {"type": "string"},
+                "patch": {"type": "string"},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+            },
+            "required": ["gax", "patch"],
+        },
+    },
+    {
+        "name": "understand_image",
+        "description": "Deterministically analyze spatial topology, symmetry, contrast, and regions of a `.gax` scene or image.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "gax": {"type": "string"},
+                "image_b64": {"type": "string"},
+                "n_regions": {"type": "integer", "default": 12},
+            },
+        },
+    },
+    {
+        "name": "img2graph",
+        "description": "Decompose a base64 image into an editable Cartesian `.gax` graph with SSIM/PSNR/Delta-E verification.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_b64": {"type": "string"},
+                "mode": {"type": "string", "enum": ["gaussians", "regions", "hybrid"], "default": "hybrid"},
+                "n_primitives": {"type": "integer", "default": 48},
+            },
+            "required": ["image_b64"],
+        },
+    },
+    {
+        "name": "edit_image",
+        "description": "Apply non-destructive OKLCH recolor, bokeh, harmonic inpaint, warp, or overlay edits to a base64 image.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_b64": {"type": "string"},
+                "ops": {"type": "array", "items": {"type": "object"}},
+                "n_regions": {"type": "integer", "default": 16},
+            },
+            "required": ["image_b64", "ops"],
+        },
+    },
+    {
+        "name": "list_and_stack_experts",
+        "description": "List available Expert Packs (.gpack) or stack weighted experts with optional Qdrant RAG context.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "specs": {"type": "array", "items": {"type": "string"}},
+                "prompt": {"type": "string", "default": ""},
+            },
+        },
+    },
+]
+
+
+def _png_b64(arr: np.ndarray) -> str:
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _decode_img(b64: str) -> np.ndarray:
+    raw = base64.b64decode(b64)
+    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+
+
+class GraphAxisMCPServer:
+    def __init__(
+        self,
+        *,
+        device: str = "auto",
+        memory_path: Optional[str | Path] = ":memory:",
+        qdrant_url: Optional[str] = None,
+        experts_dir: Optional[str] = None,
+    ) -> None:
+        self.device = device
+        self.engine = GraphAxisEngine(device=device)
+        self.store = GraphMemoryStore(path=memory_path, url=qdrant_url)
+        self.registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
+
+    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "render_graph":
+            res = self.engine.render(
+                args["gax"],
+                width=args.get("width", 512),
+                height=args.get("height", 512),
+                device=args.get("device", self.device),
+                include_svg=bool(args.get("include_svg", False)),
+            )
+            audit = analyze_render(res)
+            ver = DualVerifier().verify(res)
+            payload = {
+                "summary": summarize_for_llm(audit),
+                "passed": ver.passed,
+                "score": ver.score,
+                "render_ms": audit.render_ms,
+                "device": audit.render_device,
+                "svg": res.svg,
+            }
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(payload, indent=2)},
+                    {"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "patch_graph":
+            sc, _ = heal_scene(args["gax"])
+            patched = apply_patch(sc, args["patch"])
+            res = self.engine.render(patched, width=args.get("width", 512), height=args.get("height", 512))
+            audit = analyze_render(res)
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps({"gax": scene_to_gax(patched), "summary": summarize_for_llm(audit)}, indent=2)},
+                    {"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "understand_image":
+            if args.get("gax"):
+                res = self.engine.render(args["gax"])
+                audit = analyze_render(res)
+                out = {"summary": summarize_for_llm(audit), "audit": audit.model_dump()}
+            elif args.get("image_b64"):
+                out = analyze_image(_decode_img(args["image_b64"]), n_regions=int(args.get("n_regions", 12)))
+            else:
+                raise ValueError("Provide 'gax' or 'image_b64'.")
+            return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}], "isError": False}
+
+        if name == "img2graph":
+            arr = _decode_img(args["image_b64"])
+            dec = image_to_graph(
+                arr,
+                mode=str(args.get("mode", "hybrid")),
+                n_primitives=int(args.get("n_primitives", 48)),
+                verify=True,
+                device=self.device,
+            )
+            payload = {
+                "ssim": dec.ssim,
+                "psnr": dec.psnr,
+                "delta_e": dec.delta_e,
+                "decompose_ms": dec.decompose_ms,
+                "gax": scene_to_gax(dec.scene),
+            }
+            content: list[dict[str, Any]] = [{"type": "text", "text": json.dumps(payload, indent=2)}]
+            if dec.preview_rgba is not None:
+                content.append({"type": "image", "data": _png_b64(dec.preview_rgba), "mimeType": "image/png"})
+            return {"content": content, "isError": False}
+
+        if name == "edit_image":
+            arr = _decode_img(args["image_b64"])
+            ops = [EditOp(**op) for op in args.get("ops", [])]
+            editor = HybridImageEditor(arr, n_regions=int(args.get("n_regions", 16)))
+            ed = editor.apply(ops, device=self.device)
+            meta = {
+                "edit_ms": ed.edit_ms,
+                "untouched_preserved_ratio": ed.untouched_preserved_ratio,
+                "warnings": ed.warnings,
+            }
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(meta, indent=2)},
+                    {"type": "image", "data": _png_b64(ed.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "list_and_stack_experts":
+            specs = args.get("specs")
+            if specs:
+                stacked = stack_experts(list(specs), self.registry)
+                ctx = stacked.build_llm_context(str(args.get("prompt", "")), memory_store=self.store)
+                return {"content": [{"type": "text", "text": ctx}], "isError": False}
+            listing = [
+                {"id": e.manifest.id, "name": e.manifest.name, "macros": sorted(e.macros.keys()), "exemplars": sorted(e.exemplars.keys())}
+                for e in self.registry.list_experts()
+            ]
+            return {"content": [{"type": "text", "text": json.dumps(listing, indent=2)}], "isError": False}
+
+        raise KeyError(f"Unknown tool '{name}'.")
+
+    def handle_request(self, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+        method = msg.get("method", "")
+        req_id = msg.get("id")
+        params = msg.get("params") or {}
+
+        if req_id is None:
+            # JSON-RPC notification
+            return None
+
+        if method == "initialize":
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "graphaxis-mcp", "version": "0.2.0"},
+                },
+            }
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_SCHEMAS}}
+        if method == "tools/call":
+            tname = str(params.get("name", ""))
+            targs = dict(params.get("arguments") or {})
+            try:
+                res = self._call_tool(tname, targs)
+                return {"jsonrpc": "2.0", "id": req_id, "result": res}
+            except KeyError as exc:
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}}
+            except Exception as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True},
+                }
+
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+    def serve_stdio(self) -> None:
+        for line in sys.stdin:
+            raw = line.strip()
+            if not raw:
+                continue
+            try:
+                msg = json.loads(raw)
+                resp = self.handle_request(msg)
+            except Exception as exc:
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()

@@ -16,6 +16,7 @@ from .engine.router import GraphAxisEngine, probe_devices
 from .experts import ExpertRegistry, create_expert_from_images, stack_experts
 from .img2graph import image_to_graph
 from .ir.parser import load_scene, scene_to_gax
+from .llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from .memory import GraphMemoryStore
 from .understand import DualVerifier, RefinementSession, analyze_image, analyze_render, summarize_for_llm
 
@@ -383,6 +384,75 @@ def cmd_memory(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_gen(args: argparse.Namespace) -> int:
+    cfg = LLMConfig(
+        provider=args.provider,
+        base_url=args.base_url or ("http://127.0.0.1:11434" if args.provider == "ollama" else "http://127.0.0.1:11434/v1"),
+        model=args.model,
+        api_key=args.api_key,
+    )
+    store = GraphMemoryStore(path=args.memory_path, url=args.qdrant_url)
+    try:
+        gen = AgenticGraphGenerator(
+            LLMClient(cfg),
+            engine=GraphAxisEngine(device=args.device),
+            memory_store=store,
+        )
+        out = gen.generate(
+            args.prompt,
+            experts=args.expert or None,
+            width=args.width,
+            height=args.height,
+            max_refine_rounds=args.refine,
+        )
+        written = out.result.save_outputs(
+            args.output,
+            save_channels=args.channels,
+            save_svg=args.svg,
+            save_audit=True,
+        )
+        gax_out = Path(args.output).with_suffix(".gax")
+        gax_out.write_text(scene_to_gax(out.scene), encoding="utf-8")
+        print(
+            f"Generated {args.output} | {out.result.audit.render_ms:.2f} ms ({out.result.audit.render_device}) | "
+            f"passed={out.verdict.passed} score={out.verdict.score:.3f} cache_hit={out.cache_hit} indexed={out.indexed_in_memory}"
+        )
+        print(f"  gax: {gax_out}")
+        for k, p in written.items():
+            print(f"  {k}: {p}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+    from .server import create_app
+
+    app = create_app(
+        device=args.device,
+        memory_path=args.memory_path,
+        qdrant_url=args.qdrant_url,
+        experts_dir=args.experts_dir,
+        api_key=args.api_key,
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp import GraphAxisMCPServer
+
+    srv = GraphAxisMCPServer(
+        device=args.device,
+        memory_path=args.memory_path,
+        qdrant_url=args.qdrant_url,
+        experts_dir=args.experts_dir,
+    )
+    srv.serve_stdio()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="graphaxis", description="Zero-diffusion Cartesian graphics engine for LLMs")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -485,6 +555,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_ms.add_argument("--limit", type=int, default=3)
     p_ms.add_argument("--min-score", type=float, default=0.35)
     p_ms.set_defaults(func=cmd_memory)
+
+    p_gen = sub.add_parser("gen", help="Generate a Cartesian image from a prompt using any LLM")
+    p_gen.add_argument("prompt")
+    p_gen.add_argument("-o", "--output", required=True)
+    p_gen.add_argument("--provider", default="openai-compatible", choices=["openai-compatible", "ollama"])
+    p_gen.add_argument("--base-url", default=None)
+    p_gen.add_argument("--model", required=True)
+    p_gen.add_argument("--api-key", default=None)
+    p_gen.add_argument("--expert", action="append", help="Expert pack spec (repeatable, e.g. marketing_ui:1.0)")
+    p_gen.add_argument("--width", type=int, default=1024)
+    p_gen.add_argument("--height", type=int, default=1024)
+    p_gen.add_argument("--refine", type=int, default=1)
+    p_gen.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_gen.add_argument("--memory-path", default=".memory")
+    p_gen.add_argument("--qdrant-url", default=None)
+    p_gen.add_argument("--channels", action="store_true")
+    p_gen.add_argument("--svg", action="store_true")
+    p_gen.set_defaults(func=cmd_gen)
+
+    p_srv = sub.add_parser("serve", help="Launch FastAPI + OpenAI Drop-In API + Live Web Studio")
+    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--port", type=int, default=8787)
+    p_srv.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_srv.add_argument("--memory-path", default=".memory")
+    p_srv.add_argument("--qdrant-url", default=None)
+    p_srv.add_argument("--experts-dir", default=None)
+    p_srv.add_argument("--api-key", default=None)
+    p_srv.set_defaults(func=cmd_serve)
+
+    p_mcp = sub.add_parser("mcp", help="Run stdio JSON-RPC 2.0 MCP Server")
+    p_mcp.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_mcp.add_argument("--memory-path", default=".memory")
+    p_mcp.add_argument("--qdrant-url", default=None)
+    p_mcp.add_argument("--experts-dir", default=None)
+    p_mcp.set_defaults(func=cmd_mcp)
     return p
 
 

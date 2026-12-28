@@ -42,6 +42,7 @@ from .experts import (
     expand_macro,
     stack_experts,
 )
+from .llm import AgenticGraphGenerator, GenerationOutcome, LLMClient, LLMConfig
 
 __all__ = [
     "__version__",
@@ -80,4 +81,8 @@ __all__ = [
     "expand_macro",
     "apply_style_dna",
     "create_expert_from_images",
+    "LLMConfig",
+    "LLMClient",
+    "AgenticGraphGenerator",
+    "GenerationOutcome",
 ]

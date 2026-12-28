@@ -1,0 +1,426 @@
+"""FastAPI server exposing GraphAxis REST, SSE live streaming, OpenAI Drop-In API & Web Studio."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from pydantic import BaseModel, Field
+
+from ..demos import DEMO_SCENES
+from ..edit import EditOp, HybridImageEditor
+from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices
+from ..experts import ExpertRegistry
+from ..img2graph import image_to_graph
+from ..ir import apply_patch, heal_scene, scene_to_gax
+from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
+from ..memory import GraphMemoryStore
+from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
+
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+_MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_CSP = (
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; "
+    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+)
+
+
+def _png_b64(arr: np.ndarray, mode: str = "RGBA") -> str:
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode=mode).save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _parse_size(size: Optional[str], fallback: int = 1024) -> tuple[int, int]:
+    if not size:
+        return fallback, fallback
+    if "x" in size.lower():
+        parts = size.lower().split("x", 1)
+        w, h = int(parts[0].strip()), int(parts[1].strip())
+        if not (16 <= w <= 4096 and 16 <= h <= 4096):
+            raise HTTPException(status_code=400, detail="Size must be within [16, 4096].")
+        return w, h
+    raise HTTPException(status_code=400, detail="Size must use 'WxH' format (e.g. '1024x1024').")
+
+
+class RenderRequest(BaseModel):
+    gax: Optional[str] = None
+    scene: Optional[dict[str, Any]] = None
+    width: Optional[int] = Field(default=None, ge=16, le=4096)
+    height: Optional[int] = Field(default=None, ge=16, le=4096)
+    device: Optional[str] = None
+    include_channels: bool = False
+    include_svg: bool = False
+
+
+class PatchRequest(BaseModel):
+    gax: str
+    patch: str
+    width: Optional[int] = Field(default=None, ge=16, le=4096)
+    height: Optional[int] = Field(default=None, ge=16, le=4096)
+    device: Optional[str] = None
+    include_channels: bool = False
+    include_svg: bool = False
+
+
+class OpenAIImageRequest(BaseModel):
+    prompt: str = ""
+    model: str = "graphaxis"
+    n: int = Field(default=1, ge=1, le=4)
+    size: Optional[str] = "1024x1024"
+    response_format: str = "b64_json"
+    # GraphAxis extensions
+    gax: Optional[str] = None
+    demo: Optional[str] = None
+    experts: Optional[list[str]] = None
+    device: Optional[str] = None
+    llm_provider: Optional[str] = None
+    llm_base_url: Optional[str] = None
+    llm_model: Optional[str] = None
+    llm_api_key: Optional[str] = None
+    refine_rounds: int = Field(default=1, ge=0, le=4)
+
+
+class UnderstandRequest(BaseModel):
+    gax: Optional[str] = None
+    image_b64: Optional[str] = None
+    n_regions: int = Field(default=12, ge=2, le=64)
+    device: Optional[str] = None
+
+
+def create_app(
+    *,
+    device: str = "auto",
+    memory_path: Optional[str | Path] = ":memory:",
+    qdrant_url: Optional[str] = None,
+    experts_dir: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> FastAPI:
+    app = FastAPI(title="GraphAxis API", version="0.2.0", docs_url="/docs", redoc_url=None)
+    required_key = api_key if api_key is not None else os.environ.get("GRAPHAXIS_API_KEY")
+    store = GraphMemoryStore(path=memory_path, url=qdrant_url)
+    registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
+
+    app.state.memory_store = store
+    app.state.expert_registry = registry
+    app.state.default_device = device
+
+    @app.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        if required_key and request.url.path.startswith("/v1/"):
+            auth = request.headers.get("authorization", "")
+            token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            if not secrets.compare_digest(token, required_key):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = _CSP
+        return response
+
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    @app.get("/")
+    def index():
+        idx = _STATIC_DIR / "index.html"
+        if not idx.exists():
+            return {"name": "GraphAxis", "status": "ok"}
+        return FileResponse(str(idx))
+
+    @app.get("/health")
+    def health():
+        return {
+            "status": "ok",
+            "version": "0.2.0",
+            "memory_backend": store.backend_mode,
+            "memory_count": store.count(),
+            "experts_count": len(registry.list_experts()),
+        }
+
+    @app.get("/v1/devices")
+    def v1_devices():
+        return probe_devices()
+
+    @app.get("/v1/experts")
+    def v1_experts():
+        return [
+            {
+                "id": e.manifest.id,
+                "name": e.manifest.name,
+                "version": e.manifest.version,
+                "description": e.manifest.description,
+                "macros": sorted(e.macros.keys()),
+                "exemplars": sorted(e.exemplars.keys()),
+                "style_dna": e.manifest.style_dna,
+            }
+            for e in registry.list_experts()
+        ]
+
+    @app.get("/v1/demos")
+    def v1_demos():
+        return {"demos": DEMO_SCENES}
+
+    def _serialize_render(res, include_channels: bool, include_svg: bool) -> dict[str, Any]:
+        audit = analyze_render(res)
+        verdict = DualVerifier().verify(res)
+        payload: dict[str, Any] = {
+            "width": res.width,
+            "height": res.height,
+            "rgb_png_b64": _png_b64(res.rgba, "RGBA"),
+            "gax": scene_to_gax(res.scene),
+            "audit": audit.model_dump(),
+            "llm_summary": summarize_for_llm(audit),
+            "verdict": {
+                "passed": verdict.passed,
+                "score": verdict.score,
+                "style_profile": verdict.style_profile,
+                "issues": [i.__dict__ for i in verdict.issues],
+            },
+        }
+        if include_channels:
+            d_u8 = (np.clip(res.depth, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+            payload["depth_png_b64"] = _png_b64(d_u8, "L")
+            payload["normals_png_b64"] = _png_b64(res.normals, "RGB")
+            payload["masks_png_b64"] = _png_b64(colorize_masks(res.masks), "RGB")
+        if include_svg and res.svg:
+            payload["svg"] = res.svg
+        return payload
+
+    @app.post("/v1/graph/render")
+    def v1_graph_render(req: RenderRequest):
+        source = req.gax if req.gax is not None else req.scene
+        if source is None:
+            raise HTTPException(status_code=400, detail="Provide either 'gax' or 'scene'.")
+        try:
+            engine = GraphAxisEngine(device=req.device or device)
+            res = engine.render(source, width=req.width, height=req.height, include_svg=req.include_svg)
+            return _serialize_render(res, req.include_channels, req.include_svg)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid scene: {exc}") from exc
+
+    @app.post("/v1/graph/stream")
+    def v1_graph_stream(req: RenderRequest):
+        source = req.gax if req.gax is not None else req.scene
+        if source is None:
+            raise HTTPException(status_code=400, detail="Provide either 'gax' or 'scene'.")
+        try:
+            scene, _ = heal_scene(source)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid scene: {exc}") from exc
+
+        engine = GraphAxisEngine(device=req.device or device)
+
+        def event_gen():
+            total = len(scene.nodes)
+            for step_i, frame in enumerate(engine.render_stream(scene, width=req.width, height=req.height), 1):
+                data = {
+                    "step": step_i,
+                    "total": total,
+                    "render_ms": frame.audit.render_ms,
+                    "device": frame.audit.render_device,
+                    "rgb_png_b64": _png_b64(frame.rgba, "RGBA"),
+                }
+                yield f"data: {json.dumps(data)}\n\n"
+            yield "event: done\ndata: {}\n\n"
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    @app.post("/v1/graph/patch")
+    def v1_graph_patch(req: PatchRequest):
+        try:
+            sc, _ = heal_scene(req.gax)
+            patched = apply_patch(sc, req.patch)
+            engine = GraphAxisEngine(device=req.device or device)
+            res = engine.render(patched, width=req.width, height=req.height, include_svg=req.include_svg)
+            return _serialize_render(res, req.include_channels, req.include_svg)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid patch: {exc}") from exc
+
+    @app.post("/v1/graph/understand")
+    def v1_graph_understand(req: UnderstandRequest):
+        try:
+            if req.gax:
+                engine = GraphAxisEngine(device=req.device or device)
+                res = engine.render(req.gax)
+                audit = analyze_render(res)
+                return {"audit": audit.model_dump(), "llm_summary": summarize_for_llm(audit)}
+            if req.image_b64:
+                raw = base64.b64decode(req.image_b64)
+                if len(raw) > _MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+                arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+                return analyze_image(arr, n_regions=req.n_regions)
+            raise HTTPException(status_code=400, detail="Provide 'gax' or 'image_b64'.")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Understand error: {exc}") from exc
+
+    @app.post("/v1/graph/img2graph")
+    async def v1_graph_img2graph(
+        image: UploadFile = File(...),
+        mode: str = Form("hybrid"),
+        n_primitives: int = Form(48),
+        req_device: Optional[str] = Form(None),
+    ):
+        raw = await image.read()
+        if len(raw) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+        if mode not in ("gaussians", "regions", "hybrid"):
+            raise HTTPException(status_code=400, detail="Invalid mode.")
+        n_primitives = max(4, min(160, int(n_primitives)))
+        try:
+            arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+            dec = image_to_graph(arr, mode=mode, n_primitives=n_primitives, width=min(arr.shape[1], 512), height=min(arr.shape[0], 512), verify=True, device=req_device or device)
+            return {
+                "mode": dec.mode,
+                "decompose_ms": dec.decompose_ms,
+                "ssim": dec.ssim,
+                "psnr": dec.psnr,
+                "delta_e": dec.delta_e,
+                "node_count": len(dec.scene.nodes),
+                "gax": scene_to_gax(dec.scene),
+                "preview_png_b64": _png_b64(dec.preview_rgba, "RGBA") if dec.preview_rgba is not None else None,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"img2graph error: {exc}") from exc
+
+    @app.post("/v1/images/generations")
+    def v1_images_generations(req: OpenAIImageRequest):
+        w, h = _parse_size(req.size, 1024)
+        engine = GraphAxisEngine(device=req.device or device)
+        try:
+            if req.gax:
+                res = engine.render(req.gax, width=w, height=h)
+                audit = analyze_render(res)
+                return {
+                    "created": int(time.time()),
+                    "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                    "graphaxis": {
+                        "render_device": audit.render_device,
+                        "render_ms": audit.render_ms,
+                        "gax": scene_to_gax(res.scene),
+                        "audit": audit.model_dump(),
+                    },
+                }
+
+            if req.demo and req.demo in DEMO_SCENES:
+                res = engine.render(DEMO_SCENES[req.demo], width=w, height=h)
+                audit = analyze_render(res)
+                return {
+                    "created": int(time.time()),
+                    "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                    "graphaxis": {
+                        "render_device": audit.render_device,
+                        "render_ms": audit.render_ms,
+                        "gax": scene_to_gax(res.scene),
+                        "demo": req.demo,
+                    },
+                }
+
+            if req.llm_provider and req.llm_model:
+                cfg = LLMConfig(
+                    provider=req.llm_provider,
+                    base_url=req.llm_base_url or "http://127.0.0.1:11434/v1",
+                    model=req.llm_model,
+                    api_key=req.llm_api_key,
+                )
+                gen = AgenticGraphGenerator(
+                    LLMClient(cfg),
+                    engine=engine,
+                    memory_store=store,
+                    expert_registry=registry,
+                )
+                out = gen.generate(req.prompt, experts=req.experts, width=w, height=h, max_refine_rounds=req.refine_rounds)
+                return {
+                    "created": int(time.time()),
+                    "data": [{"b64_json": _png_b64(out.result.rgba, "RGBA")}],
+                    "graphaxis": {
+                        "render_device": out.result.audit.render_device,
+                        "render_ms": out.result.audit.render_ms,
+                        "cache_hit": out.cache_hit,
+                        "indexed": out.indexed_in_memory,
+                        "verdict_passed": out.verdict.passed,
+                        "verdict_score": out.verdict.score,
+                        "gax": scene_to_gax(out.scene),
+                    },
+                }
+
+            # Zero-LLM smart fallback: search Qdrant verified library by prompt
+            if req.prompt:
+                hits = store.search_by_prompt(req.prompt, limit=1, min_score=0.35, expert_ids=req.experts)
+                if hits and hits[0].payload.get("gax"):
+                    res = engine.render(str(hits[0].payload["gax"]), width=w, height=h)
+                    return {
+                        "created": int(time.time()),
+                        "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                        "graphaxis": {
+                            "mode": "qdrant_match",
+                            "match_id": hits[0].point_id,
+                            "match_score": hits[0].score,
+                            "render_device": res.audit.render_device,
+                            "render_ms": res.audit.render_ms,
+                        },
+                    }
+            raise HTTPException(
+                status_code=400,
+                detail="Provide 'gax', 'demo', or ('llm_provider' + 'llm_model'), or index Qdrant exemplars first.",
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Generation failed: {exc}") from exc
+
+    @app.post("/v1/images/edits")
+    async def v1_images_edits(
+        image: UploadFile = File(...),
+        ops_json: Optional[str] = Form(None),
+        overlay_gax: Optional[str] = Form(None),
+        n_regions: int = Form(16),
+        req_device: Optional[str] = Form(None),
+    ):
+        raw = await image.read()
+        if len(raw) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+        try:
+            arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+            ops: list[EditOp] = []
+            if ops_json:
+                for item in json.loads(ops_json):
+                    ops.append(EditOp(**item))
+            if overlay_gax:
+                ops.append(EditOp(op="overlay", overlay_scene=overlay_gax))
+            editor = HybridImageEditor(arr, n_regions=max(2, min(64, int(n_regions))))
+            ed = editor.apply(ops, device=req_device or device)
+            return {
+                "created": int(time.time()),
+                "data": [{"b64_json": _png_b64(ed.rgba, "RGBA")}],
+                "graphaxis": {
+                    "edit_ms": ed.edit_ms,
+                    "untouched_preserved_ratio": ed.untouched_preserved_ratio,
+                    "psnr_untouched": ed.psnr_untouched,
+                    "warnings": ed.warnings,
+                },
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Edit failed: {exc}") from exc
+
+    @app.get("/v1/memory/search")
+    def v1_memory_search(q: str, limit: int = 3, min_score: float = 0.35):
+        hits = store.search_by_prompt(q, limit=max(1, min(20, limit)), min_score=min_score)
+        return {"backend": store.backend_mode, "hits": [h.model_dump() for h in hits]}
+
+    return app

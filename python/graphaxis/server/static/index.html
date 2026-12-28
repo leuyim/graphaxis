@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>GraphAxis Studio</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>GraphAxis Studio</strong>
+      <span id="hw-badge" class="badge">detecting...</span>
+    </div>
+    <div class="toolbar">
+      <select id="demo-select" aria-label="Demo preset"></select>
+      <select id="device-select" aria-label="Render device">
+        <option value="auto">Device: auto</option>
+        <option value="gpu">Device: gpu (Vulkan)</option>
+        <option value="cpu">Device: cpu (SIMD)</option>
+        <option value="npu">Device: npu (aux ML)</option>
+      </select>
+      <select id="size-select" aria-label="Canvas resolution">
+        <option value="512x512">512×512</option>
+        <option value="1024x1024" selected>1024×1024</option>
+        <option value="864x1080">864×1080</option>
+        <option value="1024x640">1024×640</option>
+      </select>
+      <button id="btn-render" class="btn primary">Render</button>
+      <button id="btn-stream" class="btn">Stream Live</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel left">
+      <div class="panel-tabs">
+        <button class="ptab active" data-pane="pane-ir">Cartesian IR (.gax)</button>
+        <button class="ptab" data-pane="pane-edit">Edit / img2graph</button>
+      </div>
+
+      <div id="pane-ir" class="pane active">
+        <textarea id="gax-editor" spellcheck="false" aria-label="GAX IR Editor"></textarea>
+        <div class="patch-row">
+          <input id="patch-input" type="text" placeholder="PATCH: e.g. SET sun r=0.35 or MOVE sun dx=0.1">
+          <button id="btn-patch" class="btn">Apply Patch</button>
+        </div>
+      </div>
+
+      <div id="pane-edit" class="pane">
+        <label class="field-lbl" for="upload-img">Upload image (PNG/JPG/WebP)</label>
+        <input id="upload-img" type="file" accept="image/png,image/jpeg,image/webp">
+        <label class="field-lbl" for="edit-ops">Edit ops JSON (optional)</label>
+        <textarea id="edit-ops" rows="5" spellcheck="false">[{"op":"recolor","position":"center","color":"#ec4899","strength":0.9},{"op":"bokeh","position":"foreground","blur_radius":8}]</textarea>
+        <div class="btn-row">
+          <button id="btn-run-edit" class="btn primary">Run Non-Destructive Edit</button>
+          <button id="btn-run-i2g" class="btn">Decompose img2graph</button>
+        </div>
+      </div>
+
+      <div class="status-bar" id="status-bar">Ready.</div>
+    </section>
+
+    <section class="panel right">
+      <div class="view-tabs">
+        <button class="vtab active" data-view="rgb">RGB</button>
+        <button class="vtab" data-view="depth">Depth</button>
+        <button class="vtab" data-view="normals">Normals</button>
+        <button class="vtab" data-view="masks">Masks</button>
+        <button class="vtab" data-view="svg">SVG</button>
+        <button class="vtab" data-view="audit">Audit</button>
+        <div class="spacer"></div>
+        <button id="btn-dl-png" class="btn small">PNG</button>
+        <button id="btn-dl-gax" class="btn small">.gax</button>
+      </div>
+      <div class="stage">
+        <img id="preview-img" alt="GraphAxis output preview">
+        <pre id="preview-text" hidden></pre>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
