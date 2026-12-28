@@ -1,0 +1,14 @@
+[package]
+name = "graphaxis-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+graphaxis-core = { path = "../graphaxis-core" }
+pyo3 = { version = "0.23", features = ["extension-module"] }
+serde_json = "1.0"

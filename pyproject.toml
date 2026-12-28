@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "graphaxis"
+version = "0.1.0"
+description = "Cartesian, graph-indexed, zero-diffusion graphics engine for LLMs with GPU/CPU dual backends and multi-channel outputs"
+readme = "spec/GRAPH_IR_v1.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.0",
+    "pydantic>=2.0",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.4"]
+
+[project.scripts]
+graphaxis = "graphaxis.cli:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "graphaxis._native"
+manifest-path = "crates/graphaxis-py/Cargo.toml"
+features = ["pyo3/extension-module"]

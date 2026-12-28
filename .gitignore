@@ -1,0 +1,14 @@
+.venv/
+target/
+demo_out/
+__pycache__/
+*.pyc
+*.pyo
+*.so
+*.pyd
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.memory/
+*.tmp

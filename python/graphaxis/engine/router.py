@@ -1,0 +1,328 @@
+"""Device router, multi-channel output manager, streaming & timelapse exporter."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator, Optional
+
+import numpy as np
+from PIL import Image
+
+from ..ir.healer import heal_scene
+from ..ir.schema import SceneGraph
+from ..understand.contracts import AuditReport, NodeAudit
+from .numpy_backend import render_numpy
+from .svg_export import export_svg
+from .text_overlay import composite_text_nodes
+
+try:
+    from .. import _native  # type: ignore[attr-defined]
+except ImportError:
+    _native = None
+
+
+@dataclass
+class RenderResult:
+    width: int
+    height: int
+    rgba: np.ndarray        # uint8 [H, W, 4]
+    depth: np.ndarray       # float32 [H, W]
+    normals: np.ndarray     # uint8 [H, W, 3]
+    masks: np.ndarray       # uint32 [H, W]
+    scene: SceneGraph
+    audit: AuditReport
+    svg: Optional[str] = None
+    warnings: list[str] = field(default_factory=list)
+
+    def save_outputs(
+        self,
+        out_png: str | Path,
+        *,
+        save_channels: bool = False,
+        save_svg: bool = False,
+        save_webp: bool = False,
+        save_audit: bool = True,
+    ) -> dict[str, Path]:
+        out_path = Path(out_png)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        written: dict[str, Path] = {}
+
+        Image.fromarray(self.rgba, mode="RGBA").save(out_path, format="PNG")
+        written["rgb"] = out_path
+
+        if save_webp:
+            wp = out_path.with_suffix(".webp")
+            Image.fromarray(self.rgba, mode="RGBA").save(wp, format="WEBP", quality=92)
+            written["webp"] = wp
+
+        if save_channels:
+            stem = out_path.with_suffix("")
+            d_u8 = (np.clip(self.depth, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+            dp = Path(f"{stem}_depth.png")
+            Image.fromarray(d_u8, mode="L").save(dp, format="PNG")
+            written["depth"] = dp
+
+            np_path = Path(f"{stem}_normals.png")
+            Image.fromarray(self.normals, mode="RGB").save(np_path, format="PNG")
+            written["normals"] = np_path
+
+            mp = Path(f"{stem}_masks.png")
+            Image.fromarray(colorize_masks(self.masks), mode="RGB").save(mp, format="PNG")
+            written["masks"] = mp
+
+        if save_svg:
+            sp = out_path.with_suffix(".svg")
+            sp.write_text(self.svg or export_svg(self.scene, self.width, self.height), encoding="utf-8")
+            written["svg"] = sp
+
+        if save_audit:
+            ap = out_path.with_suffix(".audit.json")
+            ap.write_text(self.audit.model_dump_json(indent=2), encoding="utf-8")
+            written["audit"] = ap
+
+        return written
+
+
+def colorize_masks(masks: np.ndarray) -> np.ndarray:
+    """Deterministic vivid false-color visualization for node mask IDs."""
+    h, w = masks.shape
+    out = np.zeros((h, w, 3), dtype=np.uint8)
+    ids = masks.astype(np.uint32)
+    nz = ids > 0
+    if np.any(nz):
+        vals = ids[nz]
+        out[nz, 0] = ((vals * 97 + 41) % 210 + 40).astype(np.uint8)
+        out[nz, 1] = ((vals * 173 + 83) % 210 + 40).astype(np.uint8)
+        out[nz, 2] = ((vals * 233 + 19) % 210 + 40).astype(np.uint8)
+    return out
+
+
+def _image_entropy(rgba: np.ndarray) -> float:
+    gray = (0.299 * rgba[..., 0] + 0.587 * rgba[..., 1] + 0.114 * rgba[..., 2]).astype(np.uint8)
+    hist = np.bincount(gray.ravel(), minlength=256).astype(np.float64)
+    total = hist.sum()
+    if total <= 0:
+        return 0.0
+    p = hist[hist > 0] / total
+    return float(-np.sum(p * np.log2(p)))
+
+
+def probe_devices() -> dict[str, object]:
+    """Probe CPU, Vulkan/WebGPU adapters, and optional NPU/ONNX runtime."""
+    info: dict[str, object] = {
+        "cpu_cores": os.cpu_count() or 1,
+        "native_available": _native is not None,
+        "numpy_fallback": True,
+        "gpus": [],
+        "npu_onnx_providers": [],
+    }
+    if _native is not None:
+        hw = _native.probe_hardware()
+        info["cpu_cores"] = hw["cpu_cores"]
+        info["gpus"] = hw["gpus"]
+    try:
+        import onnxruntime as ort  # type: ignore[import-not-found]
+        info["npu_onnx_providers"] = list(ort.get_available_providers())
+    except ImportError:
+        info["npu_onnx_providers"] = []
+    return info
+
+
+class GraphAxisEngine:
+    def __init__(
+        self,
+        device: str = "auto",
+        render_device: Optional[str] = None,
+        aux_ml_device: Optional[str] = None,
+        gpu_index: Optional[int] = None,
+        threads: Optional[int] = None,
+    ) -> None:
+        self.device = device
+        self.render_device = render_device or device
+        self.aux_ml_device = aux_ml_device or ("npu" if device == "npu" else "auto")
+        self.gpu_index = gpu_index
+        self.threads = threads
+
+    def _resolve_aux_label(self) -> str:
+        hw = probe_devices()
+        providers = hw.get("npu_onnx_providers", [])
+        if self.aux_ml_device == "npu":
+            for cand in ("OpenVINOExecutionProvider", "VitisAIExecutionProvider", "QNNExecutionProvider", "CoreMLExecutionProvider"):
+                if isinstance(providers, list) and cand in providers:
+                    return f"npu ({cand})"
+            return "cpu (no NPU ONNX provider installed)"
+        if self.aux_ml_device == "cpu":
+            return "cpu"
+        return "auto (ready for Phase 3 ONNX/Qdrant)"
+
+    def render(
+        self,
+        scene_or_raw: SceneGraph | dict | str,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        device: Optional[str] = None,
+        include_svg: bool = False,
+        force_numpy: bool = False,
+    ) -> RenderResult:
+        scene, heal_warnings = heal_scene(scene_or_raw)
+        w = int(width or scene.meta.width)
+        h = int(height or scene.meta.height)
+        req_dev = (device or self.render_device).lower()
+        warnings = list(heal_warnings)
+
+        if force_numpy or req_dev == "numpy":
+            raw = render_numpy(scene, w, h)
+        elif _native is not None:
+            raw = _native.render_scene(
+                scene.to_native_json(),
+                w,
+                h,
+                req_dev,
+                self.gpu_index,
+                self.threads,
+            )
+            rgba = np.frombuffer(raw["rgba"], dtype=np.uint8).reshape((h, w, 4)).copy()
+            depth = np.frombuffer(raw["depth"], dtype=np.float32).reshape((h, w)).copy()
+            normals = np.frombuffer(raw["normals"], dtype=np.uint8).reshape((h, w, 3)).copy()
+            masks = np.frombuffer(raw["masks"], dtype=np.uint32).reshape((h, w)).copy()
+            raw = {
+                "width": w,
+                "height": h,
+                "rgba": rgba,
+                "depth": depth,
+                "normals": normals,
+                "masks": masks,
+                "backend_used": raw["backend_used"],
+                "render_ms": float(raw["render_ms"]),
+                "warnings": list(raw["warnings"]),
+                "node_pixel_counts": list(raw["node_pixel_counts"]),
+            }
+        else:
+            warnings.append("Native Rust module not built; using python-numpy fallback.")
+            raw = render_numpy(scene, w, h)
+
+        warnings.extend(raw["warnings"])
+        rgba, depth, masks, contrasts = composite_text_nodes(scene, raw["rgba"], raw["depth"], raw["masks"])
+
+        counts = [int(np.sum(masks == (i + 1))) for i in range(len(scene.nodes))]
+        node_audits: list[NodeAudit] = []
+        visible_n = 0
+        occluded_n = 0
+        for i, n in enumerate(scene.nodes):
+            px_count = counts[i]
+            is_occ = n.visible > 0.0 and px_count == 0 and n.type != "bg_grad"
+            if n.visible > 0.0 and px_count > 0:
+                visible_n += 1
+            if is_occ:
+                occluded_n += 1
+            node_audits.append(
+                NodeAudit(
+                    node_id=n.id,
+                    node_index=i + 1,
+                    primitive=n.type,
+                    visible_pixels=px_count,
+                    occluded=is_occ,
+                    contrast_ratio=contrasts.get(n.id),
+                )
+            )
+
+        entropy = round(_image_entropy(rgba), 3)
+        coverage = round(float(np.mean(masks > 0)), 4)
+        contrast_min = min(contrasts.values()) if contrasts else None
+        is_blank = entropy < 0.08 and len(scene.nodes) > 0
+
+        if contrast_min is not None and contrast_min < 3.0:
+            warnings.append(f"Low text contrast detected (min WCAG ratio = {contrast_min:.2f}).")
+        if occluded_n > 0:
+            occ_ids = [na.node_id for na in node_audits if na.occluded]
+            warnings.append(f"{occluded_n} node(s) fully occluded or out-of-frame: {', '.join(occ_ids)}.")
+
+        audit = AuditReport(
+            render_device=str(raw["backend_used"]),
+            aux_ml_device=self._resolve_aux_label(),
+            render_ms=round(float(raw["render_ms"]), 3),
+            width=w,
+            height=h,
+            nodes_total=len(scene.nodes),
+            nodes_visible=visible_n,
+            nodes_occluded=occluded_n,
+            image_entropy=entropy,
+            coverage_ratio=coverage,
+            contrast_min=contrast_min,
+            is_blank_or_collapsed=is_blank,
+            passed=(not is_blank),
+            warnings=warnings,
+            node_audits=node_audits,
+        )
+
+        svg_str = export_svg(scene, w, h) if include_svg else None
+        return RenderResult(
+            width=w,
+            height=h,
+            rgba=rgba,
+            depth=depth,
+            normals=raw["normals"],
+            masks=masks,
+            scene=scene,
+            audit=audit,
+            svg=svg_str,
+            warnings=warnings,
+        )
+
+    def render_stream(
+        self,
+        scene_or_raw: SceneGraph | dict | str,
+        *,
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+        device: Optional[str] = None,
+    ) -> Iterator[RenderResult]:
+        """Yield progressive frames adding nodes in ascending painter (z, order) sequence."""
+        scene, _ = heal_scene(scene_or_raw)
+        order = sorted(range(len(scene.nodes)), key=lambda i: (scene.nodes[i].z, i))
+        enabled: set[int] = set()
+        for idx in order:
+            enabled.add(idx)
+            step_data = scene.model_dump()
+            for i, nd in enumerate(step_data["nodes"]):
+                nd["visible"] = scene.nodes[i].visible if i in enabled else 0.0
+            yield self.render(step_data, width=width, height=height, device=device)
+
+    def save_timelapse_gif(
+        self,
+        scene_or_raw: SceneGraph | dict | str,
+        out_gif: str | Path,
+        *,
+        width: int = 480,
+        height: Optional[int] = None,
+        frame_ms: int = 180,
+        hold_final_ms: int = 1100,
+        device: Optional[str] = None,
+    ) -> Path:
+        scene, _ = heal_scene(scene_or_raw)
+        aspect = scene.meta.width / max(scene.meta.height, 1)
+        h = height or max(16, int(round(width / aspect)))
+        frames: list[Image.Image] = []
+        for res in self.render_stream(scene, width=width, height=h, device=device):
+            frames.append(Image.fromarray(res.rgba, mode="RGBA").convert("P", palette=Image.Palette.ADAPTIVE, colors=256))
+        if not frames:
+            frames.append(Image.new("P", (width, h)))
+        durations = [frame_ms] * len(frames)
+        durations[-1] = hold_final_ms
+        out_path = Path(out_gif)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        frames[0].save(
+            out_path,
+            format="GIF",
+            save_all=True,
+            append_images=frames[1:],
+            duration=durations,
+            loop=0,
+            optimize=True,
+        )
+        return out_path

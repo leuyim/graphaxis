@@ -1,0 +1,293 @@
+"""Parser and serializer for compact `.gax` IR syntax and JSON files."""
+
+from __future__ import annotations
+
+import json
+import shlex
+from pathlib import Path
+from typing import Any
+
+from .healer import expand_hex, strip_markdown_fences
+from .schema import (
+    CsgDef,
+    LayoutDef,
+    LightDef,
+    MaterialDef,
+    NodeDef,
+    SceneGraph,
+    SceneMeta,
+    Transform2D,
+)
+
+
+def _coerce(val: str) -> Any:
+    low = val.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    if (val.startswith("[") and val.endswith("]")) or (val.startswith("{") and val.endswith("}")):
+        try:
+            return json.loads(val)
+        except json.JSONDecodeError:
+            pass
+    try:
+        if "." in val or "e" in low:
+            return float(val)
+        return int(val)
+    except ValueError:
+        return val
+
+
+def _parse_kv(tokens: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for tok in tokens:
+        if "=" in tok:
+            k, v = tok.split("=", 1)
+            out[k.strip()] = _coerce(v.strip())
+    return out
+
+
+def _parse_indexed_kv(spec: str) -> tuple[int, dict[str, Any]]:
+    idx_str, body = spec.split(":", 1)
+    idx = int(idx_str.strip())
+    kv: dict[str, Any] = {}
+    for part in body.split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            kv[k.strip()] = _coerce(v.strip())
+    return idx, kv
+
+
+def parse_gax(text: str) -> SceneGraph:
+    """Parse compact `.gax` text format into a validated SceneGraph."""
+    cleaned = strip_markdown_fences(text)
+    meta = SceneMeta()
+    palette_map: dict[int, str] = {}
+    materials_map: dict[int, MaterialDef] = {}
+    lights_map: dict[int, LightDef] = {}
+    nodes: list[NodeDef] = []
+
+    for lineno, raw_line in enumerate(cleaned.splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            tokens = shlex.split(line)
+        except ValueError as exc:
+            raise ValueError(f"Line {lineno}: syntax error: {exc}") from exc
+        head = tokens[0].upper()
+        rest = tokens[1:]
+
+        if head == "META":
+            kv = _parse_kv(rest)
+            if "background" in kv and isinstance(kv["background"], str):
+                kv["background"] = expand_hex(kv["background"])
+            meta = SceneMeta(**{**meta.model_dump(), **kv})
+        elif head == "P":
+            for tok in rest:
+                if ":" in tok:
+                    idx_s, col = tok.split(":", 1)
+                    palette_map[int(idx_s)] = expand_hex(col)
+                else:
+                    nxt = max(palette_map.keys(), default=-1) + 1
+                    palette_map[nxt] = expand_hex(tok)
+        elif head == "M":
+            for tok in rest:
+                idx, kv = _parse_indexed_kv(tok)
+                mapped = {
+                    "roughness": kv.get("roughness", kv.get("rough", 0.45)),
+                    "metallic": kv.get("metallic", kv.get("metal", 0.0)),
+                    "elevation": kv.get("elevation", kv.get("elev", 0.2)),
+                    "emissive": kv.get("emissive", kv.get("emis", 0.0)),
+                    "opacity": kv.get("opacity", kv.get("alpha", 1.0)),
+                    "bevel": kv.get("bevel", 0.04),
+                }
+                materials_map[idx] = MaterialDef(**mapped)
+        elif head == "L":
+            for tok in rest:
+                idx, kv = _parse_indexed_kv(tok)
+                if "color" in kv:
+                    kv["color"] = str(kv["color"])
+                lights_map[idx] = LightDef(**kv)
+        elif head == "N":
+            if not rest:
+                raise ValueError(f"Line {lineno}: node directive missing id.")
+            # Allow either `N my_id ...` or `N id=my_id ...`
+            if "=" in rest[0]:
+                kv = _parse_kv(rest)
+                nid = str(kv.pop("id"))
+            else:
+                nid = rest[0]
+                kv = _parse_kv(rest[1:])
+
+            ntype = str(kv.pop("type", "sdf_circle"))
+            z = float(kv.pop("z", 0.0))
+            parent = kv.pop("parent", None)
+            if parent is not None:
+                parent = str(parent)
+            fill = kv.pop("fill", None)
+            if fill is not None:
+                fill = expand_hex(str(fill))
+            fill2 = kv.pop("fill2", None)
+            if fill2 is not None:
+                fill2 = expand_hex(str(fill2))
+            grad_angle = float(kv.pop("grad_angle_deg", kv.pop("angle", 0.0)))
+            mat_idx = kv.pop("mat", kv.pop("material", None))
+            if mat_idx is not None:
+                mat_idx = int(mat_idx)
+            softness = float(kv.pop("softness", kv.pop("soft", 0.008)))
+            label = str(kv.pop("label", ""))
+            visible = float(kv.pop("visible", 1.0))
+
+            tr_kwargs: dict[str, Any] = {
+                "tx": float(kv.pop("tx", 0.0)),
+                "ty": float(kv.pop("ty", 0.0)),
+                "rot_deg": float(kv.pop("rot_deg", kv.pop("rot", 0.0))),
+                "sx": float(kv.pop("sx", 1.0)) if ntype != "gaussian2d" else 1.0,
+                "sy": float(kv.pop("sy", 1.0)) if ntype != "gaussian2d" else 1.0,
+            }
+            if "scale" in kv:
+                sv = float(kv.pop("scale"))
+                tr_kwargs["sx"] = sv
+                tr_kwargs["sy"] = sv
+            if "polar_r" in kv:
+                tr_kwargs["polar_r"] = float(kv.pop("polar_r"))
+            if "polar_theta" in kv:
+                tr_kwargs["polar_theta_deg"] = float(kv.pop("polar_theta"))
+            if "polar_theta_deg" in kv:
+                tr_kwargs["polar_theta_deg"] = float(kv.pop("polar_theta_deg"))
+
+            csg = None
+            csg_op = kv.pop("csg", None)
+            csg_target = kv.pop("csg_target", None)
+            csg_k = kv.pop("csg_k", 0.0)
+            mirror_x = bool(kv.pop("mirror_x", False))
+            repeat_x = float(kv.pop("repeat_x", 0.0))
+            repeat_y = float(kv.pop("repeat_y", 0.0))
+            if csg_op or mirror_x or repeat_x > 0 or repeat_y > 0:
+                csg = CsgDef(
+                    op=str(csg_op or "none"),
+                    target=str(csg_target) if csg_target is not None else None,
+                    k=float(csg_k),
+                    repeat_x=repeat_x,
+                    repeat_y=repeat_y,
+                    mirror_x=mirror_x,
+                )
+
+            layout = None
+            for rel in ("below", "above", "left_of", "right_of", "center_in"):
+                if rel in kv:
+                    layout = LayoutDef(
+                        relation=rel,
+                        target=str(kv.pop(rel)),
+                        gap=float(kv.pop("gap", 0.04)),
+                    )
+                    break
+
+            if ntype == "bg_grad":
+                kv.setdefault("angle", grad_angle)
+            if ntype == "text" and "content" not in kv and "text" in kv:
+                kv["content"] = kv.pop("text")
+
+            nodes.append(
+                NodeDef(
+                    id=nid,
+                    parent=parent,
+                    z=z,
+                    transform=Transform2D(**tr_kwargs),
+                    type=ntype,
+                    params=kv,
+                    csg=csg,
+                    fill=fill,
+                    fill2=fill2,
+                    grad_angle_deg=grad_angle,
+                    material=mat_idx,
+                    layout=layout,
+                    softness=softness,
+                    label=label,
+                    visible=visible,
+                )
+            )
+        else:
+            raise ValueError(f"Line {lineno}: unknown directive '{head}'.")
+
+    palette = [palette_map.get(i, "#ffffff") for i in range(max(palette_map.keys(), default=-1) + 1)]
+    materials = [materials_map.get(i, MaterialDef()) for i in range(max(materials_map.keys(), default=-1) + 1)]
+    lights = [lights_map.get(i, LightDef()) for i in range(max(lights_map.keys(), default=-1) + 1)]
+
+    return SceneGraph(meta=meta, palette=palette, materials=materials, lights=lights, nodes=nodes)
+
+
+def load_scene(path_or_text: str | Path) -> SceneGraph:
+    if isinstance(path_or_text, Path) or (
+        isinstance(path_or_text, str) and "\n" not in path_or_text and Path(path_or_text).exists()
+    ):
+        p = Path(path_or_text)
+        text = p.read_text(encoding="utf-8")
+        if p.suffix.lower() == ".json":
+            return SceneGraph.model_validate_json(text)
+        return parse_gax(text)
+    stripped = str(path_or_text).strip()
+    if stripped.startswith("{"):
+        return SceneGraph.model_validate_json(stripped)
+    return parse_gax(stripped)
+
+
+def scene_to_gax(scene: SceneGraph) -> str:
+    lines: list[str] = []
+    m = scene.meta
+    lines.append(
+        f'META title="{m.title}" width={m.width} height={m.height} style={m.style} '
+        f"seed={m.seed} ambient={m.ambient:.3g} grain={m.grain:.3g} "
+        f"vignette={m.vignette:.3g} bloom={m.bloom:.3g} background={m.background}"
+    )
+    if scene.palette:
+        lines.append("P " + " ".join(f"{i}:{c}" for i, c in enumerate(scene.palette)))
+    if scene.materials:
+        parts = [
+            f"{i}:rough={mat.roughness:.3g},metal={mat.metallic:.3g},elev={mat.elevation:.3g},"
+            f"emissive={mat.emissive:.3g},opacity={mat.opacity:.3g},bevel={mat.bevel:.3g}"
+            for i, mat in enumerate(scene.materials)
+        ]
+        lines.append("M " + " ".join(parts))
+    if scene.lights:
+        parts = [
+            f"{i}:x={l.x:.3g},y={l.y:.3g},z={l.z:.3g},color={l.color},"
+            f"intensity={l.intensity:.3g},radius={l.radius:.3g},kind={l.kind}"
+            for i, l in enumerate(scene.lights)
+        ]
+        lines.append("L " + " ".join(parts))
+    for n in scene.nodes:
+        toks = [f"N {n.id}", f"z={n.z:.3g}", f"type={n.type}"]
+        if n.parent:
+            toks.append(f"parent={n.parent}")
+        if n.transform.tx != 0:
+            toks.append(f"tx={n.transform.tx:.4g}")
+        if n.transform.ty != 0:
+            toks.append(f"ty={n.transform.ty:.4g}")
+        if n.transform.rot_deg != 0:
+            toks.append(f"rot={n.transform.rot_deg:.4g}")
+        if n.transform.sx != 1:
+            toks.append(f"sx={n.transform.sx:.4g}")
+        if n.transform.sy != 1:
+            toks.append(f"sy={n.transform.sy:.4g}")
+        if n.fill is not None:
+            toks.append(f"fill={n.fill}")
+        if n.fill2 is not None:
+            toks.append(f"fill2={n.fill2}")
+        if n.grad_angle_deg != 0:
+            toks.append(f"angle={n.grad_angle_deg:.4g}")
+        if n.material is not None:
+            toks.append(f"mat={n.material}")
+        for k, v in n.params.items():
+            if isinstance(v, str):
+                toks.append(f'{k}="{v}"')
+            elif isinstance(v, bool):
+                toks.append(f"{k}={'true' if v else 'false'}")
+            elif isinstance(v, (list, dict)):
+                toks.append(f"{k}={json.dumps(v, separators=(',', ':'))}")
+            else:
+                toks.append(f"{k}={v}")
+        lines.append(" ".join(toks))
+    return "\n".join(lines) + "\n"
