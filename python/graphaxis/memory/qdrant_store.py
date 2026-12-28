@@ -41,8 +41,10 @@ class GraphMemoryStore(VectorMemoryStore):
         api_key: Optional[str] = None,
         collection_name: str = "graphaxis_graphs",
         embed_fn: Optional[Callable[[str], list[float]]] = None,
+        max_points: int = 10_000,
     ) -> None:
         self.collection_name = collection_name
+        self.max_points = max(1, int(max_points))
         self.embed_fn = embed_fn or (lambda txt: compute_text_vector(txt, SEMANTIC_DIM))
         self.backend_mode = "stateless"
         self.client: Any = None
@@ -54,15 +56,18 @@ class GraphMemoryStore(VectorMemoryStore):
         remote_key = api_key or os.environ.get("GRAPHAXIS_QDRANT_API_KEY")
 
         if _QDRANT_AVAILABLE and remote_url:
+            from ..llm.adapter import sanitize_error_message, validate_service_url
+
             try:
-                cli = QdrantClient(url=remote_url, api_key=remote_key, timeout=3.0)
+                safe_url = validate_service_url(remote_url, env_flag="GRAPHAXIS_BLOCK_PRIVATE_URLS")
+                cli = QdrantClient(url=safe_url, api_key=remote_key, timeout=3.0)
                 cli.get_collections()
                 self.client = cli
                 self.backend_mode = "qdrant-server"
                 self._ensure_collection()
                 return
             except Exception as exc:
-                msg = f"Qdrant server '{remote_url}' unreachable ({exc}); falling back."
+                msg = f"Qdrant server rejected/unreachable ({sanitize_error_message(exc)}); falling back."
                 self.init_warnings.append(msg)
                 py_warnings.warn(msg, RuntimeWarning, stacklevel=2)
 
@@ -127,6 +132,9 @@ class GraphMemoryStore(VectorMemoryStore):
                 )
                 return True
 
+            if point_id not in self._mem_points and len(self._mem_points) >= self.max_points:
+                oldest_key = next(iter(self._mem_points))
+                self._mem_points.pop(oldest_key, None)
             self._mem_points[point_id] = {
                 "structural": np.asarray(structural_vector, dtype=np.float32),
                 "semantic": np.asarray(sem, dtype=np.float32),

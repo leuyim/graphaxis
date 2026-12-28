@@ -18,12 +18,16 @@ from ..engine.router import GraphAxisEngine
 from ..experts import ExpertRegistry, stack_experts
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
+from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
+_MAX_B64_IMAGE_CHARS = (_MAX_IMAGE_BYTES * 4 // 3) + 128
+_MAX_STDIO_LINE_BYTES = 32 * 1024 * 1024
+_MAX_EDIT_OPS = 32
 
 
 class UnknownToolError(Exception):
@@ -124,6 +128,8 @@ def _png_b64(arr: np.ndarray) -> str:
 def _decode_img(b64: str) -> np.ndarray:
     if not isinstance(b64, str) or not b64.strip():
         raise InvalidParamsError("Missing or empty 'image_b64'.")
+    if len(b64) > _MAX_B64_IMAGE_CHARS:
+        raise InvalidParamsError("Image payload exceeds 20 MiB limit.")
     try:
         raw = base64.b64decode(b64, validate=True)
     except Exception as exc:
@@ -254,6 +260,8 @@ class GraphAxisMCPServer:
         if name == "edit_image":
             if "image_b64" not in args or not isinstance(args.get("ops"), list):
                 raise InvalidParamsError("Tool 'edit_image' requires 'image_b64' and list parameter 'ops'.")
+            if len(args["ops"]) > _MAX_EDIT_OPS:
+                raise InvalidParamsError(f"At most {_MAX_EDIT_OPS} edit ops allowed per request.")
             arr = _decode_img(args["image_b64"])
             ops: list[EditOp] = []
             for item in args["ops"]:
@@ -345,13 +353,27 @@ class GraphAxisMCPServer:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "result": {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True},
+                    "result": {"content": [{"type": "text", "text": f"Error: {sanitize_error_message(exc)}"}], "isError": True},
                 }
 
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
     def serve_stdio(self) -> None:
-        for line in sys.stdin:
+        while True:
+            line = sys.stdin.readline(_MAX_STDIO_LINE_BYTES + 1)
+            if not line:
+                break
+            if len(line) > _MAX_STDIO_LINE_BYTES:
+                while line and not line.endswith("\n"):
+                    line = sys.stdin.readline(_MAX_STDIO_LINE_BYTES + 1)
+                resp: Optional[dict[str, Any]] = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Request line exceeds 32 MiB limit."},
+                }
+                sys.stdout.write(json.dumps(resp) + "\n")
+                sys.stdout.flush()
+                continue
             raw = line.strip()
             if not raw:
                 continue
@@ -359,7 +381,7 @@ class GraphAxisMCPServer:
                 msg = json.loads(raw)
                 resp = self.handle_request(msg)
             except Exception as exc:
-                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+                resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": sanitize_error_message(exc)}}
             if resp is not None:
                 sys.stdout.write(json.dumps(resp) + "\n")
                 sys.stdout.flush()

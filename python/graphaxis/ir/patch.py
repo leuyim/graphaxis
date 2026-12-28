@@ -17,10 +17,18 @@ def _to_float(val: Any, label: str) -> float:
         raise ValueError(f"Invalid float for '{label}': {val!r}") from exc
 
 
+_MAX_PATCH_OPS = 256
+_MAX_PATCH_BYTES = 262_144
+
+
 def parse_patch_ops(text: str) -> list[dict[str, Any]]:
+    if len(text.encode("utf-8", errors="ignore")) > _MAX_PATCH_BYTES:
+        raise ValueError(f"PATCH input exceeds maximum size of {_MAX_PATCH_BYTES} bytes.")
     cleaned = strip_markdown_fences(text)
     ops: list[dict[str, Any]] = []
     for lineno, raw in enumerate(cleaned.splitlines(), 1):
+        if len(ops) >= _MAX_PATCH_OPS:
+            raise ValueError(f"PATCH exceeds maximum of {_MAX_PATCH_OPS} operations.")
         line = raw.strip()
         if not line or line.startswith("#"):
             continue

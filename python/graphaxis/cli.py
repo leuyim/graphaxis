@@ -262,9 +262,14 @@ def cmd_edit(args: argparse.Namespace) -> int:
     arr = np.asarray(Image.open(args.input).convert("RGBA"))
     ops: list[EditOp] = []
     if args.ops:
-        raw_ops = json.loads(Path(args.ops).read_text(encoding="utf-8"))
+        ops_path = Path(args.ops)
+        if ops_path.stat().st_size > 1_048_576:
+            raise ValueError("Edit ops JSON file exceeds 1 MiB limit.")
+        raw_ops = json.loads(ops_path.read_text(encoding="utf-8"))
+        if not isinstance(raw_ops, list) or len(raw_ops) > 32:
+            raise ValueError("Edit ops JSON must be an array with at most 32 operations.")
         for ro in raw_ops:
-            ops.append(EditOp(**ro))
+            ops.append(EditOp.from_dict(ro))
     for spec in args.recolor or []:
         target, col = spec.split(":", 1)
         if target.isdigit() or "," in target:
@@ -282,7 +287,10 @@ def cmd_edit(args: argparse.Namespace) -> int:
         else:
             ops.append(EditOp(op="inpaint", position=target))
     if args.overlay:
-        ops.append(EditOp(op="overlay", overlay_scene=Path(args.overlay).read_text(encoding="utf-8")))
+        ov_path = Path(args.overlay)
+        if ov_path.stat().st_size > 1_048_576:
+            raise ValueError("Overlay .gax file exceeds 1 MiB limit.")
+        ops.append(EditOp(op="overlay", overlay_scene=ov_path.read_text(encoding="utf-8")))
 
     editor = HybridImageEditor(arr, n_regions=args.n_regions)
     res = editor.apply(ops, device=args.device)

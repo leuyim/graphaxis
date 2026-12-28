@@ -90,13 +90,16 @@ class StackedExpertContext:
 
 
 def expand_macro(macro_gax: str, params: dict[str, Any]) -> str:
-    """Safe declarative `{{key}}` substitution (zero eval/exec)."""
+    """Safe declarative `{{key}}` substitution (zero eval/exec, newline/NUL injection blocked)."""
 
     def _sub(match: re.Match[str]) -> str:
         key = match.group(1)
         if key not in params:
             return match.group(0)
-        return str(params[key])
+        val = str(params[key])
+        if "\n" in val or "\r" in val or "\x00" in val:
+            raise ValueError(f"Macro parameter '{key}' must not contain newlines or NUL bytes.")
+        return val
 
     return _PLACEHOLDER_RE.sub(_sub, macro_gax)
 
@@ -113,11 +116,17 @@ def apply_style_dna(scene: SceneGraph, style_dna: dict[str, Any]) -> SceneGraph:
     return SceneGraph.model_validate(data)
 
 
+_MAX_MANIFEST_BYTES = 256 * 1024
+_MAX_PACK_FILE_BYTES = 1024 * 1024
+
+
 def load_expert_dir(pack_dir: str | Path) -> LoadedExpert:
     root = Path(pack_dir).resolve()
     manifest_path = root / "expert.yaml"
     if not manifest_path.exists():
         raise FileNotFoundError(f"Missing expert.yaml in {root}")
+    if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
+        raise ValueError(f"expert.yaml exceeds {_MAX_MANIFEST_BYTES} bytes limit.")
     raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid expert.yaml in {root}: expected a YAML mapping.")
@@ -128,7 +137,9 @@ def load_expert_dir(pack_dir: str | Path) -> LoadedExpert:
         mp = (root / mref.file).resolve()
         if not mp.is_relative_to(root):
             raise ValueError(f"Macro path escapes expert directory: {mref.file}")
-        if mp.exists():
+        if mp.is_file():
+            if mp.stat().st_size > _MAX_PACK_FILE_BYTES:
+                raise ValueError(f"Macro file '{mref.file}' exceeds {_MAX_PACK_FILE_BYTES} bytes limit.")
             macros[mref.name] = mp.read_text(encoding="utf-8")
 
     exemplars: dict[str, str] = {}
@@ -136,7 +147,9 @@ def load_expert_dir(pack_dir: str | Path) -> LoadedExpert:
         ep = (root / eref.file).resolve()
         if not ep.is_relative_to(root):
             raise ValueError(f"Exemplar path escapes expert directory: {eref.file}")
-        if ep.exists():
+        if ep.is_file():
+            if ep.stat().st_size > _MAX_PACK_FILE_BYTES:
+                raise ValueError(f"Exemplar file '{eref.file}' exceeds {_MAX_PACK_FILE_BYTES} bytes limit.")
             exemplars[eref.id] = ep.read_text(encoding="utf-8")
 
     return LoadedExpert(manifest=manifest, root_dir=root, macros=macros, exemplars=exemplars)

@@ -7,6 +7,6 @@ from graphaxis.plugins import Parametric3DPlugin, PhotoRefinerPlugin
 
 
 def test_version_and_plugin_abcs() -> None:
-    assert graphaxis.__version__ == "0.2.2"
+    assert graphaxis.__version__ == "0.2.3"
     assert hasattr(Parametric3DPlugin, "render_3d")
     assert hasattr(PhotoRefinerPlugin, "refine")

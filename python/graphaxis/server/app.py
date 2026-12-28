@@ -27,6 +27,7 @@ from ..experts import ExpertRegistry
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
 from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
+from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
@@ -34,10 +35,24 @@ Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
 _MAX_IMAGE_DIM = 4096
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+_MAX_JSON_BODY_BYTES = 2 * 1024 * 1024
+_MAX_B64_BODY_BYTES = 28 * 1024 * 1024
+_MAX_B64_IMAGE_CHARS = (_MAX_UPLOAD_BYTES * 4 // 3) + 128
+_MAX_EDIT_OPS = 32
+_MAX_SSE_NODES = 128
+_MAX_SSE_DIM = 2048
 _CSP = (
     "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; "
-    "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+    "script-src 'self'; connect-src 'self'; object-src 'none'; "
+    "form-action 'self'; frame-ancestors 'none'; base-uri 'self'"
 )
+
+
+async def _read_upload_bounded(image: UploadFile) -> bytes:
+    raw = await image.read(_MAX_UPLOAD_BYTES + 1)
+    if len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+    return raw
 
 
 def _png_b64(arr: np.ndarray, mode: str = "RGBA") -> str:
@@ -80,48 +95,48 @@ def _parse_size(size: Optional[str], fallback: int = 1024) -> tuple[int, int]:
 
 
 class RenderRequest(BaseModel):
-    gax: Optional[str] = None
+    gax: Optional[str] = Field(default=None, max_length=524_288)
     scene: Optional[dict[str, Any]] = None
     width: Optional[int] = Field(default=None, ge=16, le=4096)
     height: Optional[int] = Field(default=None, ge=16, le=4096)
-    device: Optional[str] = None
+    device: Optional[str] = Field(default=None, max_length=32)
     include_channels: bool = False
     include_svg: bool = False
 
 
 class PatchRequest(BaseModel):
-    gax: str
-    patch: str
+    gax: str = Field(max_length=524_288)
+    patch: str = Field(max_length=131_072)
     width: Optional[int] = Field(default=None, ge=16, le=4096)
     height: Optional[int] = Field(default=None, ge=16, le=4096)
-    device: Optional[str] = None
+    device: Optional[str] = Field(default=None, max_length=32)
     include_channels: bool = False
     include_svg: bool = False
 
 
 class OpenAIImageRequest(BaseModel):
-    prompt: str = ""
-    model: str = "graphaxis"
+    prompt: str = Field(default="", max_length=16_384)
+    model: str = Field(default="graphaxis", max_length=128)
     n: int = Field(default=1, ge=1, le=4)
-    size: Optional[str] = "1024x1024"
-    response_format: str = "b64_json"
+    size: Optional[str] = Field(default="1024x1024", max_length=32)
+    response_format: str = Field(default="b64_json", max_length=32)
     # GraphAxis extensions
-    gax: Optional[str] = None
-    demo: Optional[str] = None
-    experts: Optional[list[str]] = None
-    device: Optional[str] = None
-    llm_provider: Optional[str] = None
-    llm_base_url: Optional[str] = None
-    llm_model: Optional[str] = None
-    llm_api_key: Optional[str] = None
+    gax: Optional[str] = Field(default=None, max_length=524_288)
+    demo: Optional[str] = Field(default=None, max_length=128)
+    experts: Optional[list[str]] = Field(default=None, max_length=16)
+    device: Optional[str] = Field(default=None, max_length=32)
+    llm_provider: Optional[str] = Field(default=None, max_length=64)
+    llm_base_url: Optional[str] = Field(default=None, max_length=512)
+    llm_model: Optional[str] = Field(default=None, max_length=128)
+    llm_api_key: Optional[str] = Field(default=None, max_length=512)
     refine_rounds: int = Field(default=1, ge=0, le=4)
 
 
 class UnderstandRequest(BaseModel):
-    gax: Optional[str] = None
-    image_b64: Optional[str] = None
+    gax: Optional[str] = Field(default=None, max_length=524_288)
+    image_b64: Optional[str] = Field(default=None, max_length=_MAX_B64_IMAGE_CHARS)
     n_regions: int = Field(default=12, ge=2, le=64)
-    device: Optional[str] = None
+    device: Optional[str] = Field(default=None, max_length=32)
 
 
 def create_app(
@@ -132,7 +147,8 @@ def create_app(
     experts_dir: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> FastAPI:
-    required_key = api_key if api_key is not None else os.environ.get("GRAPHAXIS_API_KEY")
+    raw_key = api_key if api_key is not None else os.environ.get("GRAPHAXIS_API_KEY")
+    required_key = (raw_key or "").strip() or None
     store = GraphMemoryStore(path=memory_path, url=qdrant_url)
     registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
 
@@ -155,16 +171,32 @@ def create_app(
 
     @app.middleware("http")
     async def security_middleware(request: Request, call_next):
-        if required_key and request.url.path.startswith("/v1/"):
+        path = request.url.path
+        protected_schema = path in ("/docs", "/openapi.json", "/redoc")
+        if required_key and (path.startswith("/v1/") or protected_schema):
             auth = request.headers.get("authorization", "")
             token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
             if not secrets.compare_digest(token, required_key):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
+        cl_header = request.headers.get("content-length")
+        if cl_header:
+            try:
+                cl = int(cl_header)
+                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits") else _MAX_JSON_BODY_BYTES
+                if cl > limit:
+                    return JSONResponse({"detail": "Request payload too large."}, status_code=413)
+            except ValueError:
+                return JSONResponse({"detail": "Invalid Content-Length header."}, status_code=400)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = _CSP
+        if path.startswith("/v1/"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     if _STATIC_DIR.exists():
@@ -246,7 +278,7 @@ def create_app(
             res = engine.render(source, width=req.width, height=req.height, include_svg=req.include_svg)
             return _serialize_render(res, req.include_channels, req.include_svg)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid scene: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Invalid scene: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/graph/stream")
     def v1_graph_stream(req: RenderRequest):
@@ -257,14 +289,18 @@ def create_app(
             dev = validate_device_name(req.device or device)
             scene, _ = heal_scene(source)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid request: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Invalid request: {sanitize_error_message(exc)}") from exc
+        if len(scene.nodes) > _MAX_SSE_NODES:
+            raise HTTPException(status_code=400, detail=f"SSE streaming limited to {_MAX_SSE_NODES} nodes.")
+        sw = min(req.width or scene.meta.width, _MAX_SSE_DIM)
+        sh = min(req.height or scene.meta.height, _MAX_SSE_DIM)
 
         engine = GraphAxisEngine(device=dev)
 
         def event_gen():
             try:
                 total = len(scene.nodes)
-                for step_i, frame in enumerate(engine.render_stream(scene, width=req.width, height=req.height, device=dev), 1):
+                for step_i, frame in enumerate(engine.render_stream(scene, width=sw, height=sh, device=dev), 1):
                     data = {
                         "step": step_i,
                         "total": total,
@@ -275,9 +311,13 @@ def create_app(
                     yield f"data: {json.dumps(data)}\n\n"
                 yield "event: done\ndata: {}\n\n"
             except Exception as exc:
-                yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+                yield f"event: error\ndata: {json.dumps({'error': sanitize_error_message(exc)})}\n\n"
 
-        return StreamingResponse(event_gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no"},
+        )
 
     @app.post("/v1/graph/patch")
     def v1_graph_patch(req: PatchRequest):
@@ -288,7 +328,7 @@ def create_app(
             res = engine.render(patched, width=req.width, height=req.height, include_svg=req.include_svg)
             return _serialize_render(res, req.include_channels, req.include_svg)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid patch: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Invalid patch: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/graph/understand")
     def v1_graph_understand(req: UnderstandRequest):
@@ -299,6 +339,8 @@ def create_app(
                 audit = analyze_render(res)
                 return {"audit": audit.model_dump(), "llm_summary": summarize_for_llm(audit)}
             if req.image_b64:
+                if len(req.image_b64) > _MAX_B64_IMAGE_CHARS:
+                    raise HTTPException(status_code=413, detail="Image payload exceeds 20 MiB limit.")
                 try:
                     raw = base64.b64decode(req.image_b64, validate=True)
                 except Exception as exc:
@@ -309,7 +351,7 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Understand error: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Understand error: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/graph/img2graph")
     async def v1_graph_img2graph(
@@ -318,7 +360,7 @@ def create_app(
         n_primitives: int = Form(48),
         req_device: Optional[str] = Form(None),
     ):
-        raw = await image.read()
+        raw = await _read_upload_bounded(image)
         if mode not in ("gaussians", "regions", "hybrid"):
             raise HTTPException(status_code=400, detail="Invalid mode.")
         n_primitives = max(4, min(160, int(n_primitives)))
@@ -337,7 +379,7 @@ def create_app(
                 "preview_png_b64": _png_b64(dec.preview_rgba, "RGBA") if dec.preview_rgba is not None else None,
             }
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"img2graph error: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"img2graph error: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/images/generations")
     def v1_images_generations(req: OpenAIImageRequest):
@@ -441,7 +483,7 @@ def create_app(
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Generation failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Generation failed: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/images/edits")
     async def v1_images_edits(
@@ -451,18 +493,24 @@ def create_app(
         n_regions: int = Form(16),
         req_device: Optional[str] = Form(None),
     ):
-        raw = await image.read()
+        raw = await _read_upload_bounded(image)
         arr = _safe_open_image(raw)
         try:
             dev = validate_device_name(req_device or device)
             ops: list[EditOp] = []
             if ops_json:
+                if len(ops_json) > 131_072:
+                    raise HTTPException(status_code=413, detail="'ops_json' exceeds size limit.")
                 parsed_ops = json.loads(ops_json)
                 if not isinstance(parsed_ops, list) or not all(isinstance(x, dict) for x in parsed_ops):
                     raise HTTPException(status_code=400, detail="'ops_json' must be a JSON array of objects.")
+                if len(parsed_ops) > _MAX_EDIT_OPS:
+                    raise HTTPException(status_code=400, detail=f"At most {_MAX_EDIT_OPS} edit ops allowed per request.")
                 for item in parsed_ops:
                     ops.append(EditOp.from_dict(item))
             if overlay_gax:
+                if len(overlay_gax) > 524_288:
+                    raise HTTPException(status_code=413, detail="'overlay_gax' exceeds size limit.")
                 ops.append(EditOp(op="overlay", overlay_scene=overlay_gax))
             editor = HybridImageEditor(arr, n_regions=max(2, min(64, int(n_regions))))
             ed = editor.apply(ops, device=dev)
@@ -476,12 +524,16 @@ def create_app(
                     "warnings": ed.warnings,
                 },
             }
+        except HTTPException:
+            raise
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Edit failed: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Edit failed: {sanitize_error_message(exc)}") from exc
 
     @app.get("/v1/memory/search")
     def v1_memory_search(q: str, limit: int = 3, min_score: float = 0.35):
-        hits = store.search_by_prompt(q, limit=max(1, min(20, limit)), min_score=min_score)
+        if len(q) > 4096:
+            raise HTTPException(status_code=400, detail="Search query exceeds 4096 characters.")
+        hits = store.search_by_prompt(q, limit=max(1, min(20, limit)), min_score=max(-1.0, min(1.0, min_score)))
         return {"backend": store.backend_mode, "hits": [h.model_dump() for h in hits]}
 
     return app

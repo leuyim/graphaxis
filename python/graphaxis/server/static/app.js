@@ -154,10 +154,20 @@
     }
   };
 
+  const safeJson = async (resp) => {
+    const txt = await resp.text();
+    try {
+      return JSON.parse(txt);
+    } catch {
+      return { detail: txt.slice(0, 200) || `HTTP ${resp.status}` };
+    }
+  };
+
   const applyPatchNow = async () => {
     const patch = patchInput.value.trim();
     if (!patch) return;
     const [w, h] = parseSize();
+    setBusy(true);
     try {
       const resp = await fetch("/v1/graph/patch", {
         method: "POST",
@@ -172,7 +182,7 @@
           include_svg: true,
         }),
       });
-      const data = await resp.json();
+      const data = await safeJson(resp);
       if (!resp.ok) throw new Error(data.detail || "Patch failed");
       lastResult = data;
       gaxEditor.value = data.gax;
@@ -181,6 +191,8 @@
       setStatus(`Patched & re-rendered in ${data.audit.render_ms.toFixed(2)} ms`);
     } catch (err) {
       setStatus("Patch error: " + err.message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -194,15 +206,22 @@
     fd.append("image", fileInput.files[0]);
     fd.append("ops_json", document.getElementById("edit-ops").value);
     setStatus("Editing image...");
-    const resp = await fetch("/v1/images/edits", { method: "POST", body: fd });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setStatus("Edit error: " + (data.detail || "failed"));
-      return;
+    setBusy(true);
+    try {
+      const resp = await fetch("/v1/images/edits", { method: "POST", body: fd });
+      const data = await safeJson(resp);
+      if (!resp.ok) {
+        setStatus("Edit error: " + (data.detail || "failed"));
+        return;
+      }
+      lastResult = { rgb_png_b64: data.data[0].b64_json, llm_summary: JSON.stringify(data.graphaxis, null, 2) };
+      showView("rgb");
+      setStatus(`Edited in ${data.graphaxis.edit_ms} ms | untouched=${data.graphaxis.untouched_preserved_ratio}`);
+    } catch (err) {
+      setStatus("Edit error: " + err.message);
+    } finally {
+      setBusy(false);
     }
-    lastResult = { rgb_png_b64: data.data[0].b64_json, llm_summary: JSON.stringify(data.graphaxis, null, 2) };
-    showView("rgb");
-    setStatus(`Edited in ${data.graphaxis.edit_ms} ms | untouched=${data.graphaxis.untouched_preserved_ratio}`);
   };
 
   const runI2G = async () => {
@@ -216,16 +235,23 @@
     fd.append("mode", "hybrid");
     fd.append("n_primitives", "48");
     setStatus("Decomposing image -> .gax...");
-    const resp = await fetch("/v1/graph/img2graph", { method: "POST", body: fd });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setStatus("img2graph error: " + (data.detail || "failed"));
-      return;
+    setBusy(true);
+    try {
+      const resp = await fetch("/v1/graph/img2graph", { method: "POST", body: fd });
+      const data = await safeJson(resp);
+      if (!resp.ok) {
+        setStatus("img2graph error: " + (data.detail || "failed"));
+        return;
+      }
+      gaxEditor.value = data.gax;
+      lastResult = { rgb_png_b64: data.preview_png_b64, llm_summary: `SSIM=${data.ssim} PSNR=${data.psnr} dE=${data.delta_e}` };
+      showView("rgb");
+      setStatus(`img2graph done in ${data.decompose_ms} ms | SSIM=${data.ssim}`);
+    } catch (err) {
+      setStatus("img2graph error: " + err.message);
+    } finally {
+      setBusy(false);
     }
-    gaxEditor.value = data.gax;
-    lastResult = { rgb_png_b64: data.preview_png_b64, llm_summary: `SSIM=${data.ssim} PSNR=${data.psnr} dE=${data.delta_e}` };
-    showView("rgb");
-    setStatus(`img2graph done in ${data.decompose_ms} ms | SSIM=${data.ssim}`);
   };
 
   document.querySelectorAll(".ptab").forEach((b) => {

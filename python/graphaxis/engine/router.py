@@ -344,8 +344,22 @@ class GraphAxisEngine:
         scene, _ = heal_scene(scene_or_raw)
         aspect = scene.meta.width / max(scene.meta.height, 1)
         h = height or max(16, int(round(width / aspect)))
+        order = sorted(range(len(scene.nodes)), key=lambda i: (scene.nodes[i].z, i))
+        if len(order) > 120:
+            step_idxs = sorted({int(round(i * (len(order) - 1) / 119)) for i in range(120)})
+            checkpoints = set(step_idxs)
+        else:
+            checkpoints = set(range(len(order)))
         frames: list[Image.Image] = []
-        for res in self.render_stream(scene, width=width, height=h, device=device):
+        enabled: set[int] = set()
+        for step_pos, idx in enumerate(order):
+            enabled.add(idx)
+            if step_pos not in checkpoints:
+                continue
+            step_data = scene.model_dump()
+            for i, nd in enumerate(step_data["nodes"]):
+                nd["visible"] = scene.nodes[i].visible if i in enabled else 0.0
+            res = self.render(step_data, width=width, height=h, device=device)
             frames.append(Image.fromarray(res.rgba, mode="RGBA").convert("P", palette=Image.Palette.ADAPTIVE, colors=256))
         if not frames:
             frames.append(Image.new("P", (width, h)))

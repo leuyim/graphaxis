@@ -87,8 +87,14 @@ def _parse_indexed_kv(spec: str, lineno: int) -> tuple[int, dict[str, Any]]:
     return idx, kv
 
 
+_MAX_GAX_BYTES = 1_048_576
+_MAX_SCENE_FILE_BYTES = 2 * 1024 * 1024
+
+
 def parse_gax(text: str) -> SceneGraph:
     """Parse compact `.gax` text format into a validated SceneGraph."""
+    if len(text.encode("utf-8", errors="ignore")) > _MAX_GAX_BYTES:
+        raise ValueError(f"GAX input exceeds maximum size of {_MAX_GAX_BYTES} bytes.")
     cleaned = strip_markdown_fences(text)
     meta = SceneMeta()
     palette_map: dict[int, str] = {}
@@ -254,16 +260,31 @@ def parse_gax(text: str) -> SceneGraph:
 
 
 def load_scene(path_or_text: str | Path) -> SceneGraph:
-    if isinstance(path_or_text, Path) or (
-        isinstance(path_or_text, str) and "\n" not in path_or_text and Path(path_or_text).exists()
-    ):
-        p = Path(path_or_text)
-        text = p.read_text(encoding="utf-8")
-        if p.suffix.lower() == ".json":
+    def _read_bounded(p: Path) -> str:
+        if not p.is_file():
+            raise ValueError(f"Scene path '{p.name}' is not a regular file.")
+        if p.stat().st_size > _MAX_SCENE_FILE_BYTES:
+            raise ValueError(f"Scene file '{p.name}' exceeds {_MAX_SCENE_FILE_BYTES} bytes limit.")
+        return p.read_text(encoding="utf-8")
+
+    if isinstance(path_or_text, Path):
+        text = _read_bounded(path_or_text)
+        if path_or_text.suffix.lower() == ".json":
             return SceneGraph.model_validate_json(text)
         return parse_gax(text)
-    stripped = str(path_or_text).strip()
+
+    s = str(path_or_text)
+    if "\n" not in s and len(s) <= 512:
+        cand = Path(s)
+        if cand.suffix.lower() in (".gax", ".json") and cand.exists():
+            text = _read_bounded(cand)
+            if cand.suffix.lower() == ".json":
+                return SceneGraph.model_validate_json(text)
+            return parse_gax(text)
+    stripped = s.strip()
     if stripped.startswith("{"):
+        if len(stripped.encode("utf-8", errors="ignore")) > _MAX_SCENE_FILE_BYTES:
+            raise ValueError("JSON scene payload exceeds maximum allowed size.")
         return SceneGraph.model_validate_json(stripped)
     return parse_gax(stripped)
 

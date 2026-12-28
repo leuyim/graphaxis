@@ -243,7 +243,7 @@ class AgenticGraphGenerator:
         if not isinstance(ops_raw, list):
             raise ValueError("LLM EditOp payload must be a JSON array.")
         ops: list[EditOp] = []
-        for raw_op in ops_raw:
+        for raw_op in ops_raw[:32]:
             if not isinstance(raw_op, dict):
                 continue
             try:
