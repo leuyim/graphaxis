@@ -242,12 +242,14 @@ class AgenticGraphGenerator:
         ops_raw = json.loads(m.group(0))
         if not isinstance(ops_raw, list):
             raise ValueError("LLM EditOp payload must be a JSON array.")
-        allowed_ops = {"recolor", "relight", "bokeh", "replace_bg", "inpaint", "warp", "overlay"}
-        ops = [
-            EditOp(**op)
-            for op in ops_raw
-            if isinstance(op, dict) and str(op.get("op", "")).lower() in allowed_ops
-        ]
+        ops: list[EditOp] = []
+        for raw_op in ops_raw:
+            if not isinstance(raw_op, dict):
+                continue
+            try:
+                ops.append(EditOp.from_dict(raw_op))
+            except ValueError:
+                continue
         if not ops:
             raise ValueError("LLM did not return any valid EditOp entries.")
         return editor.apply(ops)

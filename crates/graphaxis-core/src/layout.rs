@@ -65,11 +65,18 @@ fn param_f32(n: &NodeDef, key: &str, default: f32) -> f32 {
 
 #[inline]
 fn param_u32(n: &NodeDef, key: &str, default: u32) -> u32 {
-    n.params
-        .get(key)
-        .and_then(|v| v.as_u64())
-        .map(|v| v as u32)
-        .unwrap_or(default)
+    let Some(v) = n.params.get(key) else {
+        return default;
+    };
+    if let Some(u) = v.as_u64() {
+        return u.min(u32::MAX as u64) as u32;
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() && f >= 0.0 {
+            return (f.round().min(u32::MAX as f64)) as u32;
+        }
+    }
+    default
 }
 
 fn estimate_half_extents(n: &NodeDef) -> (f32, f32) {

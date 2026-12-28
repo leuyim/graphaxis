@@ -176,6 +176,12 @@ def image_to_graph(
     """Decompose an RGBA/RGB image into an editable Cartesian SceneGraph."""
     start = time.perf_counter()
     arr = np.asarray(rgba)
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    if arr.dtype != np.uint8:
+        arr = (np.nan_to_num(np.clip(arr.astype(np.float32), 0.0, 1.0), nan=0.0) * 255.0 + 0.5).astype(np.uint8)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=2)
     if arr.ndim == 3 and arr.shape[2] == 3:
         alpha = np.full(arr.shape[:2] + (1,), 255, dtype=np.uint8)
         arr = np.concatenate([arr, alpha], axis=2)

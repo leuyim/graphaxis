@@ -82,14 +82,24 @@ def _compute_relations(items: list[tuple[str, list[float], list[float], float]])
 
 
 def _symmetry_x_score(rgba: np.ndarray) -> float:
-    rgb = rgba[..., :3].astype(np.float32) / 255.0
+    arr = np.asarray(rgba)
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    rgb = arr[..., :3].astype(np.float32) / 255.0
+    if rgb.size == 0:
+        return 1.0
     flipped = np.flip(rgb, axis=1)
     mad = float(np.mean(np.abs(rgb - flipped)))
     return round(max(0.0, 1.0 - mad * 2.5), 4)
 
 
 def _dominant_colors(rgba: np.ndarray, k: int = 5) -> list[str]:
-    small = rgba[:: max(1, rgba.shape[0] // 64), :: max(1, rgba.shape[1] // 64), :3].reshape(-1, 3)
+    arr = np.asarray(rgba)
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    small = arr[:: max(1, arr.shape[0] // 64), :: max(1, arr.shape[1] // 64), :3].reshape(-1, 3)
+    if small.size == 0:
+        return []
     quant = (small // 24) * 24 + 12
     vals, counts = np.unique(quant, axis=0, return_counts=True)
     top_idx = np.argsort(counts)[::-1][:k]

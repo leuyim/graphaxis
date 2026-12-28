@@ -9,11 +9,16 @@ import numpy as np
 
 def _to_rgb01(img: np.ndarray) -> np.ndarray:
     arr = np.asarray(img)
-    if arr.ndim == 3 and arr.shape[2] == 4:
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    elif arr.ndim == 3 and arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=2)
+    elif arr.ndim == 3 and arr.shape[2] == 4:
         arr = arr[..., :3]
     if arr.dtype == np.uint8:
         return arr.astype(np.float32) / 255.0
-    return np.clip(arr.astype(np.float32), 0.0, 1.0)
+    out = arr.astype(np.float32)
+    return np.nan_to_num(np.clip(out, 0.0, 1.0), nan=0.0, posinf=1.0, neginf=0.0)
 
 
 def srgb_to_linear_array(rgb01: np.ndarray) -> np.ndarray:
@@ -120,10 +125,15 @@ def compute_ssim(img_a: np.ndarray, img_b: np.ndarray, radius: int = 3) -> float
     """Pure-NumPy luminance windowed SSIM in [-1, 1] (typically [0, 1])."""
     a = _to_rgb01(img_a)
     b = _to_rgb01(img_b)
+    if a.shape != b.shape:
+        raise ValueError(f"SSIM shape mismatch: {a.shape} vs {b.shape}")
     ga = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
     gb = 0.299 * b[..., 0] + 0.587 * b[..., 1] + 0.114 * b[..., 2]
 
     h, w = ga.shape
+    if min(h, w) < 2:
+        mse = float(np.mean((ga - gb) ** 2))
+        return 1.0 if mse <= 1e-10 else round(max(0.0, 1.0 - mse), 4)
     r = min(radius, max(1, min(h, w) // 8))
     c1 = 0.01**2
     c2 = 0.03**2

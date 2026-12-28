@@ -348,7 +348,8 @@ fn shade_25d(base: vec3<f32>, norm: vec3<f32>, wp: vec2<f32>, n: GpuNode) -> vec
         var ldir: vec3<f32>;
         var atten: f32 = 1.0;
         if (l.pos_dir.w > 0.5) {
-            ldir = normalize(l.pos_dir.xyz);
+            let ldist = max(length(l.pos_dir.xyz), 1e-5);
+            ldir = l.pos_dir.xyz / ldist;
         } else {
             let dvec = vec3<f32>(l.pos_dir.x - wp.x, l.pos_dir.y - wp.y, l.pos_dir.z);
             let dist = max(length(dvec), 1e-5);

@@ -51,6 +51,9 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 
 #[inline]
 pub fn linear_to_srgb(c: f32) -> f32 {
+    if !c.is_finite() {
+        return 0.0;
+    }
     let c = c.clamp(0.0, 1.0);
     if c <= 0.0031308 {
         12.92 * c
@@ -107,12 +110,16 @@ pub fn parse_color(spec: &str) -> Option<[f32; 4]> {
             let l = if parts[0].ends_with('%') { l / 100.0 } else { l };
             let c: f32 = parts[1].parse().ok()?;
             let h: f32 = parts[2].parse().ok()?;
-            let rgb = oklch_to_srgb(l, c, h);
+            if !l.is_finite() || !c.is_finite() || !h.is_finite() {
+                return None;
+            }
+            let rgb = oklch_to_srgb(l.clamp(0.0, 1.0), c.max(0.0), h);
             let a: f32 = if parts.len() >= 4 {
                 parts[3].trim_start_matches('/').parse().unwrap_or(1.0)
             } else {
                 1.0
             };
+            let a = if a.is_finite() { a } else { 1.0 };
             return Some([rgb[0], rgb[1], rgb[2], a.clamp(0.0, 1.0)]);
         }
         return None;

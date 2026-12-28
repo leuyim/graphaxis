@@ -166,6 +166,8 @@ class GraphMemoryStore(VectorMemoryStore):
         filters: Optional[dict[str, Any]] = None,
     ) -> list[MemoryHit]:
         """Strict similarity gate: returns [] when nothing meets `min_score`."""
+        if vector_name not in ("semantic", "structural"):
+            raise ValueError(f"Invalid vector_name '{vector_name}': expected 'semantic' or 'structural'.")
         q_filter = None
         if self.client is not None and filters:
             must = []

@@ -105,8 +105,20 @@ def apply_patch(scene: SceneGraph, patch: str | list[dict[str, Any]]) -> SceneGr
                 raise ValueError(f"PATCH ADD duplicate node id '{node['id']}'.")
             nodes.append(node)
         elif verb == "DEL":
-            idx = find_idx(str(op["id"]))
+            del_id = str(op["id"])
+            idx = find_idx(del_id)
             nodes.pop(idx)
+            # Cleanly detach any references to the deleted node so the graph stays valid
+            for other in nodes:
+                if other.get("parent") == del_id:
+                    other["parent"] = None
+                lay = other.get("layout")
+                if isinstance(lay, dict) and lay.get("target") == del_id:
+                    other["layout"] = None
+                csg = other.get("csg")
+                if isinstance(csg, dict) and csg.get("target") == del_id:
+                    csg["target"] = None
+                    csg["op"] = "none"
         elif verb == "MOVE":
             idx = find_idx(str(op["id"]))
             nodes[idx]["transform"]["tx"] += _to_float(op.get("dx", 0.0), "dx")
@@ -129,12 +141,26 @@ def apply_patch(scene: SceneGraph, patch: str | list[dict[str, Any]]) -> SceneGr
             idx = find_idx(str(op["id"]))
             n = nodes[idx]
             for k, v in (op.get("values") or {}).items():
-                if k in ("fill", "fill2", "label"):
-                    n[k] = v
+                if k == "parent":
+                    sv = str(v).strip() if v is not None else ""
+                    n["parent"] = None if sv.lower() in ("", "none", "null") else sv
+                elif k in ("fill", "fill2"):
+                    from .healer import expand_hex
+
+                    n[k] = expand_hex(str(v)) if v is not None else None
+                elif k == "label":
+                    n[k] = "" if v is None else str(v)
                 elif k in ("z", "visible", "softness", "grad_angle_deg"):
                     n[k] = _to_float(v, k)
+                elif k == "angle":
+                    ang = _to_float(v, k)
+                    n["grad_angle_deg"] = ang
+                    if n.get("type") == "bg_grad":
+                        n["params"]["angle"] = ang
                 elif k in ("tx", "ty", "rot_deg", "sx", "sy"):
                     n["transform"][k] = _to_float(v, k)
+                elif k == "rot":
+                    n["transform"]["rot_deg"] = _to_float(v, k)
                 elif k == "mat":
                     try:
                         n["material"] = int(v)

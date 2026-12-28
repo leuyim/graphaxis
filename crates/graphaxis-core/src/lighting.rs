@@ -30,11 +30,16 @@ pub fn resolve_lights(scene: &SceneGraph) -> Vec<ResolvedLight> {
         .iter()
         .map(|l| {
             let c = crate::layout::resolve_color(Some(&l.color), &scene.palette, [1.0, 1.0, 1.0, 1.0]);
+            let lx = if l.x.is_finite() { l.x } else { 0.35 };
+            let ly = if l.y.is_finite() { l.y } else { 0.55 };
+            let lz = if l.z.is_finite() { l.z.max(0.05) } else { 0.9 };
+            let intensity = if l.intensity.is_finite() { l.intensity.clamp(0.0, 4.0) } else { 1.0 };
+            let radius = if l.radius.is_finite() { l.radius.max(0.1) } else { 1.2 };
             ResolvedLight {
-                pos: [l.x, l.y, l.z.max(0.05)],
+                pos: [lx, ly, lz],
                 color: [c[0], c[1], c[2]],
-                intensity: l.intensity.clamp(0.0, 4.0),
-                radius: l.radius.max(0.1),
+                intensity,
+                radius,
                 directional: l.kind == "directional",
             }
         })
@@ -132,17 +137,19 @@ pub fn apply_post_process(
     grain: f32,
     seed: u64,
 ) -> [f32; 3] {
-    if vignette > 0.001 {
+    let vig_amt = if vignette.is_finite() { vignette.clamp(0.0, 1.0) } else { 0.0 };
+    if vig_amt > 0.001 {
         let nx = wp.x / aspect.max(1e-4);
         let ny = wp.y;
         let d = (nx * nx + ny * ny).sqrt();
-        let vig = 1.0 - (d * 0.68).clamp(0.0, 1.0).powf(1.8) * vignette.clamp(0.0, 1.0);
+        let vig = 1.0 - (d * 0.68).clamp(0.0, 1.0).powf(1.8) * vig_amt;
         rgb[0] *= vig;
         rgb[1] *= vig;
         rgb[2] *= vig;
     }
-    if grain > 0.001 {
-        let g = (hash21(wp.x * 512.0, wp.y * 512.0, seed as f32) - 0.5) * grain.clamp(0.0, 0.25);
+    let grain_amt = if grain.is_finite() { grain.clamp(0.0, 0.25) } else { 0.0 };
+    if grain_amt > 0.001 {
+        let g = (hash21(wp.x * 512.0, wp.y * 512.0, seed as f32) - 0.5) * grain_amt;
         rgb[0] = (rgb[0] + g).clamp(0.0, 1.0);
         rgb[1] = (rgb[1] + g).clamp(0.0, 1.0);
         rgb[2] = (rgb[2] + g).clamp(0.0, 1.0);

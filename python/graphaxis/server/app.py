@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
+from .. import __version__
 from ..demos import DEMO_SCENES
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices, validate_device_name
@@ -142,7 +143,7 @@ def create_app(
         finally:
             store.close()
 
-    app = FastAPI(title="GraphAxis API", version="0.2.1", docs_url="/docs", redoc_url=None, lifespan=lifespan)
+    app = FastAPI(title="GraphAxis API", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
 
     @app.exception_handler(Exception)
     async def safe_unhandled_exception(_request: Request, _exc: Exception):
@@ -180,7 +181,7 @@ def create_app(
     def health():
         return {
             "status": "ok",
-            "version": "0.2.1",
+            "version": __version__,
             "memory_backend": store.backend_mode,
             "memory_count": store.count(),
             "experts_count": len(registry.list_experts()),
@@ -342,13 +343,30 @@ def create_app(
     def v1_images_generations(req: OpenAIImageRequest):
         w, h = _parse_size(req.size, 1024)
         engine = GraphAxisEngine(device=req.device or device)
+        def _render_n_variants(source_scene, count: int) -> tuple[list[dict[str, str]], Any]:
+            base_sc, _ = heal_scene(source_scene)
+            data_out: list[dict[str, str]] = []
+            first_res = None
+            for i in range(max(1, min(4, int(count)))):
+                if i == 0:
+                    sc_i = base_sc
+                else:
+                    sc_data = base_sc.model_dump()
+                    sc_data["meta"]["seed"] = int(base_sc.meta.seed) + i
+                    sc_i = sc_data
+                ri = engine.render(sc_i, width=w, height=h)
+                if first_res is None:
+                    first_res = ri
+                data_out.append({"b64_json": _png_b64(ri.rgba, "RGBA")})
+            return data_out, first_res
+
         try:
             if req.gax:
-                res = engine.render(req.gax, width=w, height=h)
+                data_items, res = _render_n_variants(req.gax, req.n)
                 audit = analyze_render(res)
                 return {
                     "created": int(time.time()),
-                    "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                    "data": data_items,
                     "graphaxis": {
                         "render_device": audit.render_device,
                         "render_ms": audit.render_ms,
@@ -358,11 +376,11 @@ def create_app(
                 }
 
             if req.demo and req.demo in DEMO_SCENES:
-                res = engine.render(DEMO_SCENES[req.demo], width=w, height=h)
+                data_items, res = _render_n_variants(DEMO_SCENES[req.demo], req.n)
                 audit = analyze_render(res)
                 return {
                     "created": int(time.time()),
-                    "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                    "data": data_items,
                     "graphaxis": {
                         "render_device": audit.render_device,
                         "render_ms": audit.render_ms,
@@ -385,9 +403,10 @@ def create_app(
                     expert_registry=registry,
                 )
                 out = gen.generate(req.prompt, experts=req.experts, width=w, height=h, max_refine_rounds=req.refine_rounds)
+                data_items, _ = _render_n_variants(out.scene, req.n)
                 return {
                     "created": int(time.time()),
-                    "data": [{"b64_json": _png_b64(out.result.rgba, "RGBA")}],
+                    "data": data_items,
                     "graphaxis": {
                         "render_device": out.result.audit.render_device,
                         "render_ms": out.result.audit.render_ms,
@@ -403,10 +422,10 @@ def create_app(
             if req.prompt:
                 hits = store.search_by_prompt(req.prompt, limit=1, min_score=0.35, expert_ids=req.experts)
                 if hits and hits[0].payload.get("gax"):
-                    res = engine.render(str(hits[0].payload["gax"]), width=w, height=h)
+                    data_items, res = _render_n_variants(str(hits[0].payload["gax"]), req.n)
                     return {
                         "created": int(time.time()),
-                        "data": [{"b64_json": _png_b64(res.rgba, "RGBA")}],
+                        "data": data_items,
                         "graphaxis": {
                             "mode": "qdrant_match",
                             "match_id": hits[0].point_id,
@@ -442,7 +461,7 @@ def create_app(
                 if not isinstance(parsed_ops, list) or not all(isinstance(x, dict) for x in parsed_ops):
                     raise HTTPException(status_code=400, detail="'ops_json' must be a JSON array of objects.")
                 for item in parsed_ops:
-                    ops.append(EditOp(**item))
+                    ops.append(EditOp.from_dict(item))
             if overlay_gax:
                 ops.append(EditOp(op="overlay", overlay_scene=overlay_gax))
             editor = HybridImageEditor(arr, n_regions=max(2, min(64, int(n_regions))))

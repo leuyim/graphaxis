@@ -46,6 +46,8 @@ def inpaint_harmonic_patch(
 ) -> np.ndarray:
     """Fill masked hole deterministically while leaving unmasked pixels bit-identical."""
     src = np.asarray(rgba).copy()
+    if src.ndim == 2:
+        src = np.stack([src, src, src], axis=-1)
     hole = np.asarray(mask, dtype=bool)
     if not np.any(hole):
         return src

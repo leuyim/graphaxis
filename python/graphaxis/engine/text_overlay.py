@@ -66,13 +66,25 @@ def composite_text_nodes(
         cx = (tx / aspect + 1.0) * 0.5 * w
         cy = (1.0 - ty) * 0.5 * h
 
-        size_cart = float(p.get("size", 0.08))
-        px_size = max(10, int(round(size_cart * h * 0.5)))
+        try:
+            size_cart = float(p.get("size", 0.08))
+            if not np.isfinite(size_cart) or size_cart <= 0.0:
+                size_cart = 0.08
+        except (TypeError, ValueError):
+            size_cart = 0.08
+        px_size = max(10, min(512, int(round(size_cart * h * 0.5))))
         bold = bool(p.get("bold", False))
         font_name = str(p.get("font", "sans"))
         align = str(p.get("align", "center")).lower()
+        if align not in ("left", "center", "right"):
+            align = "center"
         auto_fit = bool(p.get("auto_fit", True))
-        box_w_cart = float(p.get("box_w", 0.0))
+        try:
+            box_w_cart = float(p.get("box_w", 0.0))
+            if not np.isfinite(box_w_cart) or box_w_cart < 0.0:
+                box_w_cart = 0.0
+        except (TypeError, ValueError):
+            box_w_cart = 0.0
         max_px_w = (box_w_cart / (2.0 * aspect)) * w if box_w_cart > 0 else w * 0.92
 
         font = _load_font(font_name, bold, px_size)

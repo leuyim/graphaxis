@@ -52,6 +52,12 @@ def segment_image(
     """Segment an image into compact perceptual regions using vectorized Lab+Cartesian k-means."""
     start = time.perf_counter()
     arr = np.asarray(rgba)
+    if arr.ndim == 2:
+        arr = np.stack([arr, arr, arr], axis=-1)
+    if arr.dtype != np.uint8:
+        arr = (np.nan_to_num(np.clip(arr.astype(np.float32), 0.0, 1.0), nan=0.0) * 255.0 + 0.5).astype(np.uint8)
+    if arr.ndim == 3 and arr.shape[2] == 1:
+        arr = np.repeat(arr, 3, axis=2)
     if arr.ndim == 3 and arr.shape[2] == 3:
         alpha = np.full(arr.shape[:2] + (1,), 255, dtype=np.uint8)
         arr = np.concatenate([arr, alpha], axis=2)
@@ -229,11 +235,15 @@ def select_regions_by_query(
                 cands = sorted(seg.regions, key=lambda r: math.hypot(r.centroid_cartesian[0], r.centroid_cartesian[1]))[: max(1, len(seg.regions) // 3)]
 
     if color_hex and cands:
-        h = color_hex.lstrip("#")
+        h = color_hex.strip().lstrip("#")
         if len(h) == 3:
             h = "".join(ch * 2 for ch in h)
-        tr, tg, tb = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-        cands.sort(key=lambda r: (r.mean_rgb[0] - tr) ** 2 + (r.mean_rgb[1] - tg) ** 2 + (r.mean_rgb[2] - tb) ** 2)
-        cands = cands[: max(1, len(cands) // 2)]
+        if len(h) >= 6:
+            try:
+                tr, tg, tb = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+                cands.sort(key=lambda r: (r.mean_rgb[0] - tr) ** 2 + (r.mean_rgb[1] - tg) ** 2 + (r.mean_rgb[2] - tb) ** 2)
+                cands = cands[: max(1, len(cands) // 2)]
+            except ValueError:
+                pass
 
     return [r.region_id for r in cands]

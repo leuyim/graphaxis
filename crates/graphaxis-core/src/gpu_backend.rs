@@ -236,9 +236,7 @@ pub fn render_gpu(
 ) -> Result<RenderOutput, String> {
     let start = Instant::now();
     let cache = GPU_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut guard = cache
-        .lock()
-        .map_err(|_| "GPU context cache mutex poisoned".to_string())?;
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if !guard.contains_key(&gpu_index) {
         let ctx = build_gpu_context(gpu_index)?;
         guard.insert(gpu_index, ctx);

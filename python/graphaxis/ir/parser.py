@@ -39,6 +39,18 @@ def _coerce(val: str) -> Any:
         return val
 
 
+def _quote_str(s: str) -> str:
+    """Safely quote a string for single-line `.gax` directives compatible with shlex.split."""
+    escaped = (
+        s.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", "")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+    )
+    return f'"{escaped}"'
+
+
 def _parse_kv(tokens: list[str]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for tok in tokens:
@@ -207,6 +219,10 @@ def parse_gax(text: str) -> SceneGraph:
                 kv.setdefault("angle", grad_angle)
             if ntype == "text" and "content" not in kv and "text" in kv:
                 kv["content"] = kv.pop("text")
+            if "t_sx" in kv:
+                tr_kwargs["sx"] = _safe_float(kv.pop("t_sx"), "t_sx", lineno)
+            if "t_sy" in kv:
+                tr_kwargs["sy"] = _safe_float(kv.pop("t_sy"), "t_sy", lineno)
 
             nodes.append(
                 NodeDef(
@@ -256,51 +272,79 @@ def scene_to_gax(scene: SceneGraph) -> str:
     lines: list[str] = []
     m = scene.meta
     lines.append(
-        f'META title="{m.title}" width={m.width} height={m.height} style={m.style} '
-        f"seed={m.seed} ambient={m.ambient:.3g} grain={m.grain:.3g} "
-        f"vignette={m.vignette:.3g} bloom={m.bloom:.3g} background={m.background}"
+        f"META title={_quote_str(m.title)} width={m.width} height={m.height} style={m.style} "
+        f"seed={m.seed} ambient={m.ambient:.6g} grain={m.grain:.6g} "
+        f"vignette={m.vignette:.6g} bloom={m.bloom:.6g} background={m.background}"
     )
     if scene.palette:
         lines.append("P " + " ".join(f"{i}:{c}" for i, c in enumerate(scene.palette)))
     if scene.materials:
         parts = [
-            f"{i}:rough={mat.roughness:.3g},metal={mat.metallic:.3g},elev={mat.elevation:.3g},"
-            f"emissive={mat.emissive:.3g},opacity={mat.opacity:.3g},bevel={mat.bevel:.3g}"
+            f"{i}:rough={mat.roughness:.6g},metal={mat.metallic:.6g},elev={mat.elevation:.6g},"
+            f"emissive={mat.emissive:.6g},opacity={mat.opacity:.6g},bevel={mat.bevel:.6g}"
             for i, mat in enumerate(scene.materials)
         ]
         lines.append("M " + " ".join(parts))
     if scene.lights:
         parts = [
-            f"{i}:x={l.x:.3g},y={l.y:.3g},z={l.z:.3g},color={l.color},"
-            f"intensity={l.intensity:.3g},radius={l.radius:.3g},kind={l.kind}"
+            f"{i}:x={l.x:.6g},y={l.y:.6g},z={l.z:.6g},color={l.color},"
+            f"intensity={l.intensity:.6g},radius={l.radius:.6g},kind={l.kind}"
             for i, l in enumerate(scene.lights)
         ]
         lines.append("L " + " ".join(parts))
     for n in scene.nodes:
-        toks = [f"N {n.id}", f"z={n.z:.3g}", f"type={n.type}"]
+        toks = [f"N {n.id}", f"z={n.z:.6g}", f"type={n.type}"]
         if n.parent:
             toks.append(f"parent={n.parent}")
         if n.transform.tx != 0:
-            toks.append(f"tx={n.transform.tx:.4g}")
+            toks.append(f"tx={n.transform.tx:.6g}")
         if n.transform.ty != 0:
-            toks.append(f"ty={n.transform.ty:.4g}")
+            toks.append(f"ty={n.transform.ty:.6g}")
         if n.transform.rot_deg != 0:
-            toks.append(f"rot={n.transform.rot_deg:.4g}")
+            toks.append(f"rot={n.transform.rot_deg:.6g}")
         if n.transform.sx != 1:
-            toks.append(f"sx={n.transform.sx:.4g}")
+            toks.append(f"{'t_sx' if n.type == 'gaussian2d' else 'sx'}={n.transform.sx:.6g}")
         if n.transform.sy != 1:
-            toks.append(f"sy={n.transform.sy:.4g}")
+            toks.append(f"{'t_sy' if n.type == 'gaussian2d' else 'sy'}={n.transform.sy:.6g}")
+        if n.transform.polar_r is not None:
+            toks.append(f"polar_r={n.transform.polar_r:.6g}")
+        if n.transform.polar_theta_deg is not None:
+            toks.append(f"polar_theta_deg={n.transform.polar_theta_deg:.6g}")
         if n.fill is not None:
             toks.append(f"fill={n.fill}")
         if n.fill2 is not None:
             toks.append(f"fill2={n.fill2}")
         if n.grad_angle_deg != 0:
-            toks.append(f"angle={n.grad_angle_deg:.4g}")
+            toks.append(f"angle={n.grad_angle_deg:.6g}")
         if n.material is not None:
             toks.append(f"mat={n.material}")
+        if abs(n.softness - 0.008) > 1e-6:
+            toks.append(f"softness={n.softness:.6g}")
+        if n.label:
+            toks.append(f"label={_quote_str(n.label)}")
+        if n.visible != 1.0:
+            toks.append(f"visible={n.visible:.6g}")
+        if n.csg is not None:
+            if n.csg.op and n.csg.op != "none":
+                toks.append(f"csg={n.csg.op}")
+            if n.csg.target:
+                toks.append(f"csg_target={n.csg.target}")
+            if n.csg.k != 0.0:
+                toks.append(f"csg_k={n.csg.k:.6g}")
+            if n.csg.mirror_x:
+                toks.append("mirror_x=true")
+            if n.csg.repeat_x > 0.0:
+                toks.append(f"repeat_x={n.csg.repeat_x:.6g}")
+            if n.csg.repeat_y > 0.0:
+                toks.append(f"repeat_y={n.csg.repeat_y:.6g}")
+        if n.layout is not None and n.layout.relation and n.layout.target:
+            toks.append(f"{n.layout.relation}={n.layout.target}")
+            toks.append(f"gap={n.layout.gap:.6g}")
         for k, v in n.params.items():
+            if n.type == "bg_grad" and k == "angle" and float(v) == n.grad_angle_deg:
+                continue
             if isinstance(v, str):
-                toks.append(f'{k}="{v}"')
+                toks.append(f"{k}={_quote_str(v)}")
             elif isinstance(v, bool):
                 toks.append(f"{k}={'true' if v else 'false'}")
             elif isinstance(v, (list, dict)):

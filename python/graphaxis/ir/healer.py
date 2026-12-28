@@ -145,7 +145,10 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                     sv = float(tr.pop("scale"))
                     tr.setdefault("sx", sv)
                     tr.setdefault("sy", sv)
-                max_abs_pos = max(max_abs_pos, abs(float(tr.get("tx", 0.0))), abs(float(tr.get("ty", 0.0))))
+                try:
+                    max_abs_pos = max(max_abs_pos, abs(float(tr.get("tx", 0.0))), abs(float(tr.get("ty", 0.0))))
+                except (TypeError, ValueError):
+                    pass
 
             if isinstance(n.get("fill"), str):
                 ef = expand_hex(n["fill"])

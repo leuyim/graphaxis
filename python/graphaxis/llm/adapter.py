@@ -10,28 +10,62 @@ from urllib.parse import urlparse
 
 import httpx
 
-_BLOCKED_METADATA_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata.internal"}
+_BLOCKED_METADATA_HOSTS = {
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "metadata.google.internal",
+    "metadata.internal",
+}
+
+
+def _parse_ip_lenient(host: str) -> Optional[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Parse standard, IPv4-mapped IPv6, decimal, hex, and octal IP representations."""
+    h = host.strip().rstrip(".").strip("[]")
+    try:
+        ip = ipaddress.ip_address(h)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        return ip
+    except ValueError:
+        pass
+    # Handle integer / hex / octal IPv4 literals (e.g. 2852039166, 0xa9fea9fe, 2130706433)
+    try:
+        if h.lower().startswith("0x"):
+            val = int(h, 16)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+        elif h.isdigit():
+            val = int(h, 10)
+            if 0 <= val <= 0xFFFFFFFF:
+                return ipaddress.IPv4Address(val)
+    except ValueError:
+        pass
+    return None
 
 
 def validate_llm_base_url(base_url: str) -> str:
-    """Restrict LLM URLs to http/https and block cloud-metadata SSRF targets."""
+    """Restrict LLM URLs to http/https and block cloud-metadata / SSRF bypass targets."""
     cleaned = (base_url or "").strip().rstrip("/")
     parsed = urlparse(cleaned)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"Invalid LLM base_url '{base_url}': only http:// and https:// URLs are allowed.")
-    host = parsed.hostname.lower()
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("LLM base_url must not contain embedded credentials.")
+    host = parsed.hostname.lower().rstrip(".")
     if host in _BLOCKED_METADATA_HOSTS:
         raise ValueError(f"Blocked LLM host '{host}' (SSRF metadata guard).")
+    ip = _parse_ip_lenient(host)
+    if ip is not None:
+        if str(ip) in _BLOCKED_METADATA_HOSTS or (ip.is_link_local and str(ip).startswith("169.254.")):
+            raise ValueError(f"Blocked LLM IP '{ip}' (SSRF metadata guard).")
     if os.environ.get("GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS") == "1":
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-                raise ValueError(f"Private LLM IP '{host}' blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.")
-        except ValueError as exc:
-            if "blocked by" in str(exc):
-                raise
-            if host == "localhost":
-                raise ValueError("localhost blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.") from exc
+        if host == "localhost" or host.endswith(".localhost"):
+            raise ValueError("localhost blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.")
+        if ip is not None and (
+            ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified or ip.is_multicast
+        ):
+            raise ValueError(f"Private LLM IP '{ip}' blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.")
     return cleaned
 
 

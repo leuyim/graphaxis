@@ -258,6 +258,22 @@ impl SceneGraph {
         check_finite("meta.vignette", self.meta.vignette)?;
         check_finite("meta.bloom", self.meta.bloom)?;
 
+        for m in &self.materials {
+            check_finite("material.roughness", m.roughness)?;
+            check_finite("material.metallic", m.metallic)?;
+            check_finite("material.elevation", m.elevation)?;
+            check_finite("material.emissive", m.emissive)?;
+            check_finite("material.opacity", m.opacity)?;
+            check_finite("material.bevel", m.bevel)?;
+        }
+        for l in &self.lights {
+            check_finite("light.x", l.x)?;
+            check_finite("light.y", l.y)?;
+            check_finite("light.z", l.z)?;
+            check_finite("light.intensity", l.intensity)?;
+            check_finite("light.radius", l.radius)?;
+        }
+
         let mut ids: HashMap<&str, usize> = HashMap::with_capacity(self.nodes.len());
         for (idx, n) in self.nodes.iter().enumerate() {
             if n.id.trim().is_empty() {
@@ -267,11 +283,22 @@ impl SceneGraph {
                 return Err(format!("Duplicate node id '{}'.", n.id));
             }
             check_finite("z", n.z)?;
+            check_finite("softness", n.softness)?;
+            check_finite("visible", n.visible)?;
+            check_finite("grad_angle_deg", n.grad_angle_deg)?;
             check_finite("tx", n.transform.tx)?;
             check_finite("ty", n.transform.ty)?;
             check_finite("rot_deg", n.transform.rot_deg)?;
             check_finite("sx", n.transform.sx)?;
             check_finite("sy", n.transform.sy)?;
+            if let Some(ref csg) = n.csg {
+                check_finite("csg.k", csg.k)?;
+                check_finite("csg.repeat_x", csg.repeat_x)?;
+                check_finite("csg.repeat_y", csg.repeat_y)?;
+            }
+            if let Some(ref lay) = n.layout {
+                check_finite("layout.gap", lay.gap)?;
+            }
             if let Some(pr) = n.transform.polar_r {
                 check_finite("polar_r", pr)?;
             }

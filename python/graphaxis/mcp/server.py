@@ -12,6 +12,7 @@ from typing import Any, Optional
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 
+from .. import __version__
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine
 from ..experts import ExpertRegistry, stack_experts
@@ -140,6 +141,17 @@ def _decode_img(b64: str) -> np.ndarray:
         raise ValueError("Invalid or unsupported image file.") from exc
 
 
+def _safe_int_param(val: Any, name: str, default: int, lo: int, hi: int) -> int:
+    if val is None:
+        return default
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise InvalidParamsError(f"Parameter '{name}' must be an integer.")
+    iv = int(val)
+    if not (lo <= iv <= hi):
+        raise InvalidParamsError(f"Parameter '{name}' must be within [{lo}, {hi}].")
+    return iv
+
+
 class GraphAxisMCPServer:
     def __init__(
         self,
@@ -160,8 +172,8 @@ class GraphAxisMCPServer:
                 raise InvalidParamsError("Tool 'render_graph' requires string parameter 'gax'.")
             res = self.engine.render(
                 args["gax"],
-                width=args.get("width", 512),
-                height=args.get("height", 512),
+                width=_safe_int_param(args.get("width"), "width", 512, 16, 4096),
+                height=_safe_int_param(args.get("height"), "height", 512, 16, 4096),
                 device=args.get("device", self.device),
                 include_svg=bool(args.get("include_svg", False)),
             )
@@ -188,7 +200,11 @@ class GraphAxisMCPServer:
                 raise InvalidParamsError("Tool 'patch_graph' requires string parameters 'gax' and 'patch'.")
             sc, _ = heal_scene(args["gax"])
             patched = apply_patch(sc, args["patch"])
-            res = self.engine.render(patched, width=args.get("width", 512), height=args.get("height", 512))
+            res = self.engine.render(
+                patched,
+                width=_safe_int_param(args.get("width"), "width", 512, 16, 4096),
+                height=_safe_int_param(args.get("height"), "height", 512, 16, 4096),
+            )
             audit = analyze_render(res)
             return {
                 "content": [
@@ -204,7 +220,10 @@ class GraphAxisMCPServer:
                 audit = analyze_render(res)
                 out = {"summary": summarize_for_llm(audit), "audit": audit.model_dump()}
             elif args.get("image_b64"):
-                out = analyze_image(_decode_img(args["image_b64"]), n_regions=int(args.get("n_regions", 12)))
+                out = analyze_image(
+                    _decode_img(args["image_b64"]),
+                    n_regions=_safe_int_param(args.get("n_regions"), "n_regions", 12, 2, 64),
+                )
             else:
                 raise InvalidParamsError("Tool 'understand_image' requires 'gax' or 'image_b64'.")
             return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}], "isError": False}
@@ -216,7 +235,7 @@ class GraphAxisMCPServer:
             dec = image_to_graph(
                 arr,
                 mode=str(args.get("mode", "hybrid")),
-                n_primitives=int(args.get("n_primitives", 48)),
+                n_primitives=_safe_int_param(args.get("n_primitives"), "n_primitives", 48, 4, 160),
                 verify=True,
                 device=self.device,
             )
@@ -236,8 +255,16 @@ class GraphAxisMCPServer:
             if "image_b64" not in args or not isinstance(args.get("ops"), list):
                 raise InvalidParamsError("Tool 'edit_image' requires 'image_b64' and list parameter 'ops'.")
             arr = _decode_img(args["image_b64"])
-            ops = [EditOp(**op) for op in args["ops"]]
-            editor = HybridImageEditor(arr, n_regions=int(args.get("n_regions", 16)))
+            ops: list[EditOp] = []
+            for item in args["ops"]:
+                try:
+                    ops.append(EditOp.from_dict(item))
+                except ValueError as exc:
+                    raise InvalidParamsError(str(exc)) from exc
+            editor = HybridImageEditor(
+                arr,
+                n_regions=_safe_int_param(args.get("n_regions"), "n_regions", 16, 2, 64),
+            )
             ed = editor.apply(ops, device=self.device)
             meta = {
                 "edit_ms": ed.edit_ms,
@@ -267,13 +294,22 @@ class GraphAxisMCPServer:
         raise UnknownToolError(f"Unknown tool '{name}'.")
 
     def handle_request(self, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: expected JSON object."}}
         method = msg.get("method", "")
         req_id = msg.get("id")
-        params = msg.get("params") or {}
+        raw_params = msg.get("params")
 
         if req_id is None:
             # JSON-RPC notification
             return None
+
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid params: expected object."}}
 
         if method == "initialize":
             return {
@@ -282,7 +318,7 @@ class GraphAxisMCPServer:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "graphaxis-mcp", "version": "0.2.1"},
+                    "serverInfo": {"name": "graphaxis-mcp", "version": __version__},
                 },
             }
         if method == "ping":
@@ -291,7 +327,13 @@ class GraphAxisMCPServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOL_SCHEMAS}}
         if method == "tools/call":
             tname = str(params.get("name", ""))
-            targs = dict(params.get("arguments") or {})
+            raw_args = params.get("arguments")
+            if raw_args is None:
+                targs: dict[str, Any] = {}
+            elif isinstance(raw_args, dict):
+                targs = dict(raw_args)
+            else:
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Tool 'arguments' must be an object."}}
             try:
                 res = self._call_tool(tname, targs)
                 return {"jsonrpc": "2.0", "id": req_id, "result": res}

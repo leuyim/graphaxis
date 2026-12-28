@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -117,7 +118,9 @@ def load_expert_dir(pack_dir: str | Path) -> LoadedExpert:
     manifest_path = root / "expert.yaml"
     if not manifest_path.exists():
         raise FileNotFoundError(f"Missing expert.yaml in {root}")
-    raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+    raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid expert.yaml in {root}: expected a YAML mapping.")
     manifest = ExpertManifest.model_validate(raw)
 
     macros: dict[str, str] = {}
@@ -183,7 +186,13 @@ def parse_expert_specs(specs: list[str]) -> list[ExpertStackEntry]:
             continue
         if ":" in s:
             eid, w_str = s.split(":", 1)
-            entries.append(ExpertStackEntry(expert_id=eid.strip(), weight=float(w_str.strip())))
+            try:
+                w = float(w_str.strip())
+            except ValueError as exc:
+                raise ValueError(f"Invalid expert weight '{w_str}' in '{raw}'.") from exc
+            if not math.isfinite(w) or w < 0.0:
+                raise ValueError(f"Expert weight must be finite and >= 0 (got {w} in '{raw}').")
+            entries.append(ExpertStackEntry(expert_id=eid.strip(), weight=w))
         else:
             entries.append(ExpertStackEntry(expert_id=s, weight=1.0))
     return entries
@@ -194,9 +203,17 @@ def stack_experts(
     registry: Optional[ExpertRegistry] = None,
 ) -> StackedExpertContext:
     reg = registry or ExpertRegistry()
-    entries = parse_expert_specs(specs) if specs and isinstance(specs[0], str) else list(specs)  # type: ignore[arg-type]
-    if not entries:
+    raw_entries = parse_expert_specs(specs) if specs and isinstance(specs[0], str) else list(specs)  # type: ignore[arg-type]
+    if not raw_entries:
         raise ValueError("Cannot stack an empty expert list.")
+
+    # Merge duplicate expert IDs by summing weights (and validate weights)
+    merged: dict[str, float] = {}
+    for e in raw_entries:
+        if not math.isfinite(e.weight) or e.weight < 0.0:
+            raise ValueError(f"Expert weight must be finite and >= 0 (got {e.weight} for '{e.expert_id}').")
+        merged[e.expert_id] = merged.get(e.expert_id, 0.0) + e.weight
+    entries = [ExpertStackEntry(expert_id=eid, weight=w) for eid, w in merged.items()]
 
     # Descending weight order so primary expert dominates directives/preset
     entries_sorted = sorted(entries, key=lambda e: e.weight, reverse=True)

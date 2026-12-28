@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -14,6 +15,9 @@ from ..ir.parser import scene_to_gax
 from ..memory.qdrant_store import GraphMemoryStore
 from ..understand.analyzer import analyze_image
 from .loader import LoadedExpert, load_expert_dir
+
+_EXPERT_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+_EX_ID_SANITIZE_RE = re.compile(r"[^a-z0-9_-]+")
 
 
 def create_expert_from_images(
@@ -30,6 +34,8 @@ def create_expert_from_images(
     memory_store: Optional[GraphMemoryStore] = None,
 ) -> LoadedExpert:
     """Build a `.gpack` from reference images via img2graph + deterministic palette/symmetry analysis."""
+    if not _EXPERT_ID_RE.match(expert_id or ""):
+        raise ValueError(f"Invalid expert_id '{expert_id}': must match ^[a-zA-Z0-9][a-zA-Z0-9_-]{{0,63}}$.")
     if not image_paths:
         raise ValueError("Provide at least one reference image path.")
 
@@ -43,10 +49,14 @@ def create_expert_from_images(
     brightness_vals: list[float] = []
     symmetry_vals: list[float] = []
     exemplar_refs: list[dict[str, object]] = []
+    used_ex_ids: set[str] = set()
 
     for idx, p in enumerate(image_paths):
         ip = Path(p)
-        arr = np.asarray(Image.open(ip).convert("RGBA"))
+        with Image.open(ip) as im:
+            if im.width > 4096 or im.height > 4096:
+                raise ValueError(f"Reference image '{ip.name}' exceeds 4096x4096 limit.")
+            arr = np.asarray(im.convert("RGBA"), dtype=np.uint8).copy()
         info = analyze_image(arr, n_regions=10)
         for hx in info.get("dominant_colors_hex", []):
             if hx not in palette_hints:
@@ -55,9 +65,16 @@ def create_expert_from_images(
         symmetry_vals.append(float(info.get("symmetry_x_score", 0.5)))
 
         dec = image_to_graph(arr, mode=mode, n_primitives=n_primitives, width=512, height=512, verify=True, device=device)
-        ex_id = ip.stem.lower().replace(" ", "_") or f"ref_{idx:02d}"
+        raw_stem = _EX_ID_SANITIZE_RE.sub("_", ip.stem.lower()).strip("_-")
+        ex_id = (raw_stem[:48] if raw_stem else f"ref_{idx:02d}")
+        if ex_id in used_ex_ids:
+            ex_id = f"{ex_id}_{idx:02d}"
+        used_ex_ids.add(ex_id)
         ex_file = f"exemplars/{ex_id}.gax"
-        (root / ex_file).write_text(scene_to_gax(dec.scene), encoding="utf-8")
+        ex_path = (root / ex_file).resolve()
+        if not ex_path.is_relative_to(ex_dir.resolve()):
+            raise ValueError(f"Sanitized exemplar path escapes directory: {ex_file}")
+        ex_path.write_text(scene_to_gax(dec.scene), encoding="utf-8")
         exemplar_refs.append({"id": ex_id, "file": ex_file, "tags": [expert_id, mode]})
 
         if memory_store is not None:

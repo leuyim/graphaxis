@@ -13,6 +13,9 @@ fn pcg_u32(mut v: u32) -> u32 {
 
 #[inline]
 pub fn hash21(x: f32, y: f32, seed: f32) -> f32 {
+    if !x.is_finite() || !y.is_finite() || !seed.is_finite() {
+        return 0.0;
+    }
     let xi = x.floor() as i32 as u32;
     let yi = y.floor() as i32 as u32;
     let si = seed.floor() as i32 as u32;
@@ -22,6 +25,9 @@ pub fn hash21(x: f32, y: f32, seed: f32) -> f32 {
 
 #[inline]
 pub fn hash11(x: f32, seed: f32) -> f32 {
+    if !x.is_finite() || !seed.is_finite() {
+        return 0.0;
+    }
     let xi = x.floor() as i32 as u32;
     let si = seed.floor() as i32 as u32;
     let h = pcg_u32(xi.wrapping_add(pcg_u32(si)));
@@ -149,6 +155,8 @@ fn sd_capsule(p: Vec2, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
 
 #[inline]
 fn sd_ellipse(p: Vec2, rx: f32, ry: f32) -> f32 {
+    let rx = rx.max(1e-4);
+    let ry = ry.max(1e-4);
     let qx = p.x / rx;
     let qy = p.y / ry;
     let k0 = (qx * qx + qy * qy).sqrt();
@@ -160,7 +168,9 @@ fn sd_ellipse(p: Vec2, rx: f32, ry: f32) -> f32 {
 
 #[inline]
 fn sd_star(p: Vec2, r: f32, inner: f32, points: f32) -> f32 {
-    let n = points.max(3.0);
+    let r = r.max(1e-4);
+    let inner = inner.clamp(0.05, 0.99);
+    let n = points.clamp(3.0, 24.0);
     let an = std::f32::consts::PI / n;
     let mut ang = p.y.atan2(p.x);
     ang = (ang + an).rem_euclid(2.0 * an) - an;
@@ -281,13 +291,13 @@ pub fn eval_sdf_world(node: &ResolvedNode, wp: Vec2) -> Option<f32> {
 #[inline]
 pub fn eval_gaussian2d(node: &ResolvedNode, wp: Vec2) -> f32 {
     let lp = world_to_local(node, wp);
-    let sx = node.p[0];
-    let sy = node.p[1];
+    let sx = node.p[0].max(1e-3);
+    let sy = node.p[1].max(1e-3);
     let (s, c) = node.p[2].sin_cos();
     let rx = lp.x * c + lp.y * s;
     let ry = -lp.x * s + lp.y * c;
     let e = -0.5 * ((rx * rx) / (sx * sx) + (ry * ry) / (sy * sy));
-    if e < -12.0 {
+    if !e.is_finite() || e < -12.0 {
         return 0.0;
     }
     (node.p[3] * e.exp()).clamp(0.0, 1.0)

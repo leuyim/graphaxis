@@ -149,12 +149,16 @@ def test_mcp_exact_jsonrpc_error_codes() -> None:
 
 
 def test_concurrent_gpu_cpu_qdrant_stress() -> None:
+    from graphaxis.engine.router import probe_devices
+
+    has_gpu = bool(probe_devices().get("gpus"))
     store = GraphMemoryStore(path=":memory:")
     errors: list[tuple[int, str]] = []
 
     def worker(idx: int) -> None:
         try:
-            eng = GraphAxisEngine(device="gpu" if idx % 2 == 0 else "cpu", threads=4)
+            dev = "gpu" if (has_gpu and idx % 2 == 0) else "cpu"
+            eng = GraphAxisEngine(device=dev, threads=4)
             scene_key = "05_sdf_sculpture" if idx % 2 == 0 else "01_cyber_sunset"
             for step in range(3):
                 res = eng.render(DEMO_SCENES[scene_key], width=256, height=256)
