@@ -369,7 +369,7 @@ GitHub Releases ship prebuilt `cp310-abi3` wheels (Python **3.10 – 3.14**) for
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.4.1-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.2-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)

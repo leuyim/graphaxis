@@ -365,7 +365,7 @@ Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** + CPU de 24 hilos (`01_
 ```bash
 # Descarga el wheel de tu SO/arquitectura desde:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.4.1-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.2-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces

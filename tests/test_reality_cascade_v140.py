@@ -29,7 +29,7 @@ from graphaxis.server.app import create_app
 
 
 def test_version_and_builtin_arcos_queretaro():
-    assert graphaxis.__version__ == "1.4.1"
+    assert graphaxis.__version__ == "1.4.2"
     reg = RealityModuleRegistry()
     mods = reg.list_modules()
     ids = {m.module_id for m in mods}
@@ -273,3 +273,47 @@ def test_fastapi_and_mcp_reality_endpoints():
             }
         )
         assert r_ren is not None and r_ren["result"]["isError"] is False
+
+        # v1.4.2: render_graph & patch_graph resolve atom_id directly
+        r_atom_ren = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "render_graph",
+                    "arguments": {"atom_id": "studio_3d/soccer_ball_3d", "width": 128, "height": 128, "quality": "ultra_fast"},
+                },
+            }
+        )
+        assert r_atom_ren is not None and r_atom_ren["result"]["isError"] is False
+        r_atom_patch = srv.handle_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "patch_graph",
+                    "arguments": {
+                        "atom_id": "studio_3d/soccer_ball_3d",
+                        "patch": "SET ball fill=#dc2626",
+                        "width": 128,
+                        "height": 128,
+                    },
+                },
+            }
+        )
+        assert r_atom_patch is not None and r_atom_patch["result"]["isError"] is False
+
+
+def test_v142_fastapi_atom_id_resolution():
+    app = create_app(device="cpu", api_key="atom-key-142")
+    with TestClient(app) as client:
+        hdr = {"Authorization": "Bearer atom-key-142"}
+        r1 = client.post("/v1/graph/render", headers=hdr, json={"atom_id": "studio_3d/soccer_ball_3d", "width": 128, "height": 128, "quality": "ultra_fast"})
+        assert r1.status_code == 200
+        assert "mode=3d" in r1.json()["gax"].lower()
+        r2 = client.post("/v1/graph/render", headers=hdr, json={"gax": "studio_3d/soccer_ball_3d", "width": 128, "height": 128, "quality": "ultra_fast"})
+        assert r2.status_code == 200
+        r3 = client.post("/v1/graph/patch", headers=hdr, json={"atom_id": "studio_3d/soccer_ball_3d", "patch": "SET ball fill=#dc2626", "width": 128, "height": 128})
+        assert r3.status_code == 200

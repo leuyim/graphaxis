@@ -102,6 +102,7 @@ def _parse_size(size: Optional[str], fallback: int = 1024) -> tuple[int, int]:
 
 class RenderRequest(BaseModel):
     gax: Optional[str] = Field(default=None, max_length=524_288)
+    atom_id: Optional[str] = Field(default=None, max_length=256)
     scene: Optional[dict[str, Any]] = None
     width: Optional[int] = Field(default=None, ge=16, le=4096)
     height: Optional[int] = Field(default=None, ge=16, le=4096)
@@ -112,7 +113,8 @@ class RenderRequest(BaseModel):
 
 
 class PatchRequest(BaseModel):
-    gax: str = Field(max_length=524_288)
+    gax: Optional[str] = Field(default=None, max_length=524_288)
+    atom_id: Optional[str] = Field(default=None, max_length=256)
     patch: str = Field(max_length=131_072)
     width: Optional[int] = Field(default=None, ge=16, le=4096)
     height: Optional[int] = Field(default=None, ge=16, le=4096)
@@ -351,11 +353,30 @@ def create_app(
             payload["svg"] = res.svg
         return payload
 
+    def _resolve_gax_or_atom(gax: Optional[str], atom_id: Optional[str]) -> Optional[str]:
+        if atom_id and atom_id.strip():
+            aid = atom_id.strip()
+            if len(aid) > 256 or ".." in aid or "\\" in aid or "\x00" in aid or "\r" in aid or "\n" in aid:
+                raise HTTPException(status_code=400, detail="Invalid 'atom_id'.")
+            atom = atom_store.get(aid)
+            if atom is None or not atom.gax:
+                raise HTTPException(status_code=404, detail=f"Atom '{aid}' not found or has no .gax scene.")
+            return atom.gax
+        if gax and gax.strip():
+            cand = gax.strip()
+            if "\n" not in cand and " " not in cand and len(cand) <= 256 and ".." not in cand and "\\" not in cand:
+                atom = atom_store.get(cand)
+                if atom is not None and atom.gax:
+                    return atom.gax
+            return gax
+        return None
+
     @app.post("/v1/graph/render")
     def v1_graph_render(req: RenderRequest):
-        source = req.gax if req.gax is not None else req.scene
+        resolved_gax = _resolve_gax_or_atom(req.gax, req.atom_id)
+        source = resolved_gax if resolved_gax is not None else req.scene
         if source is None:
-            raise HTTPException(status_code=400, detail="Provide either 'gax' or 'scene'.")
+            raise HTTPException(status_code=400, detail="Provide 'gax', 'atom_id', or 'scene'.")
         try:
             engine = GraphAxisEngine(device=req.device or device)
             res = engine.render(source, width=req.width, height=req.height, quality=req.quality, include_svg=req.include_svg)
@@ -404,8 +425,11 @@ def create_app(
 
     @app.post("/v1/graph/patch")
     def v1_graph_patch(req: PatchRequest):
+        resolved_gax = _resolve_gax_or_atom(req.gax, req.atom_id)
+        if resolved_gax is None:
+            raise HTTPException(status_code=400, detail="Provide 'gax' or 'atom_id' along with 'patch'.")
         try:
-            sc, _ = heal_scene(req.gax)
+            sc, _ = heal_scene(resolved_gax)
             patched = apply_patch(sc, req.patch)
             engine = GraphAxisEngine(device=req.device or device)
             res = engine.render(patched, width=req.width, height=req.height, include_svg=req.include_svg)

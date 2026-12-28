@@ -51,27 +51,29 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "gax": {"type": "string"},
+                "atom_id": {"type": "string"},
                 "width": {"type": "integer", "default": 512},
                 "height": {"type": "integer", "default": 512},
                 "device": {"type": "string", "enum": ["auto", "gpu", "cpu", "npu"], "default": "auto"},
                 "quality": {"type": "string", "enum": ["ultra_fast", "balanced", "studio_max"], "default": "balanced"},
                 "include_svg": {"type": "boolean", "default": False},
             },
-            "required": ["gax"],
+            "required": [],
         },
     },
     {
         "name": "patch_graph",
-        "description": "Apply differential PATCH commands to a `.gax` scene graph and re-render immediately.",
+        "description": "Apply differential PATCH commands to a `.gax` scene graph (or verified `atom_id`) and re-render immediately.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "gax": {"type": "string"},
+                "atom_id": {"type": "string"},
                 "patch": {"type": "string"},
                 "width": {"type": "integer", "default": 512},
                 "height": {"type": "integer", "default": 512},
             },
-            "required": ["gax", "patch"],
+            "required": ["patch"],
         },
     },
     {
@@ -309,12 +311,31 @@ class GraphAxisMCPServer:
     def __exit__(self, *_args: object) -> None:
         self.close()
 
+    def _resolve_gax_or_atom(self, raw_gax: Any, raw_atom_id: Any) -> Optional[str]:
+        if isinstance(raw_atom_id, str) and raw_atom_id.strip():
+            aid = raw_atom_id.strip()
+            if len(aid) > 256 or ".." in aid or "\\" in aid or "\x00" in aid or "\r" in aid or "\n" in aid:
+                raise InvalidParamsError("Invalid 'atom_id'.")
+            atom = self.atom_store.get(aid)
+            if atom is None or not atom.gax:
+                raise InvalidParamsError(f"Atom '{aid}' not found or has no .gax scene.")
+            return atom.gax
+        if isinstance(raw_gax, str) and raw_gax.strip():
+            cand = raw_gax.strip()
+            if "\n" not in cand and " " not in cand and len(cand) <= 256 and ".." not in cand and "\\" not in cand:
+                atom = self.atom_store.get(cand)
+                if atom is not None and atom.gax:
+                    return atom.gax
+            return raw_gax
+        return None
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "render_graph":
-            if not isinstance(args.get("gax"), str) or not args["gax"].strip():
-                raise InvalidParamsError("Tool 'render_graph' requires string parameter 'gax'.")
+            gax_src = self._resolve_gax_or_atom(args.get("gax"), args.get("atom_id"))
+            if not gax_src:
+                raise InvalidParamsError("Tool 'render_graph' requires 'gax' or 'atom_id'.")
             res = self.engine.render(
-                args["gax"],
+                gax_src,
                 width=_safe_int_param(args.get("width"), "width", 512, 16, 4096),
                 height=_safe_int_param(args.get("height"), "height", 512, 16, 4096),
                 device=args.get("device", self.device),
@@ -343,9 +364,10 @@ class GraphAxisMCPServer:
             }
 
         if name == "patch_graph":
-            if not isinstance(args.get("gax"), str) or not isinstance(args.get("patch"), str):
-                raise InvalidParamsError("Tool 'patch_graph' requires string parameters 'gax' and 'patch'.")
-            sc, _ = heal_scene(args["gax"])
+            gax_src = self._resolve_gax_or_atom(args.get("gax"), args.get("atom_id"))
+            if not gax_src or not isinstance(args.get("patch"), str):
+                raise InvalidParamsError("Tool 'patch_graph' requires ('gax' or 'atom_id') and string parameter 'patch'.")
+            sc, _ = heal_scene(gax_src)
             patched = apply_patch(sc, args["patch"])
             res = self.engine.render(
                 patched,
