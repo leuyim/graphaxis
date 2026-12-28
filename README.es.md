@@ -112,6 +112,25 @@ Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hi
 
 > Sin CUDA, sin PyTorch y sin Docker obligatorio. `graphaxis` hace fallback automático `rust-wgpu` → `rust-cpu` → `python-numpy` y permite configurar `--device auto|gpu|cpu|npu`.
 
+### Perfiles Configurables y Caché `v1.3.0` (`0 MB VRAM`, `640×640` CPU)
+
+Controla velocidad vs. calidad desde `GRAPHAXIS_QUALITY=ultra_fast|balanced|studio_max`, `META quality=...`, `GraphAxisConfig.from_preset(...)`, FastAPI (`GET /v1/config` + parámetro `quality`) o MCP:
+
+| Carga (`640×640` CPU) | `ultra_fast` (Aceleración / SSIM / PSNR) | `balanced` (Aceleración / SSIM / PSNR) | `studio_max` |
+| :--- | :---: | :---: | :---: |
+| **Mesh3D BVH PBR** (`6,144` triángulos) | **32.99 ms** (`1.85×` · `0.9894` · `39.80 dB`) | **42.29 ms** (`1.44×` · `0.9925` · `40.23 dB`) | 60.86 ms |
+| **Radiance Cascades GI 2D** (`neon_gi_2d`) | **22.26 ms** (`1.20×` · `0.9980` · `51.33 dB`) | **24.45 ms** (`1.09×` · `0.9982` · `52.94 dB`) | 26.68 ms |
+| **Rebote de Color GI 3D** (`gi_color_bleed_3d`) | **110.65 ms** (`1.26×` · `0.9792` · `31.89 dB`) | **134.97 ms** (`1.03×` · `0.9993` · `51.41 dB`) | 138.90 ms |
+| **Vidrio/Cromo 3D** (`chrome_glass_sculpture`) | **114.56 ms** (`1.15×` · `0.9808` · `32.85 dB`) | **124.81 ms** (`1.05×` · `0.9944` · `39.55 dB`) | 131.20 ms |
+| **Balón 3D PBR** (`soccer_ball_3d`) | **91.74 ms** (`1.07×` · `0.9781` · `31.08 dB`) | **95.14 ms** (`1.03×` · `0.9957` · `41.41 dB`) | 98.02 ms |
+| **Caché LRU acotada en `GraphAxisEngine`** | **0.94 – 1.53 ms** (copia aislada) | **0.94 – 1.53 ms** | **0.94 – 1.53 ms** |
+
+```bash
+export GRAPHAXIS_QUALITY=ultra_fast        # ultra_fast | balanced | studio_max | custom
+export GRAPHAXIS_CACHE_ENTRIES=32          # caché LRU de render (0..256)
+export GRAPHAXIS_DEVICE=auto               # auto | gpu | cpu | npu | numpy
+```
+
 ### Benchmarks CPU `v1.0.1` — Motor Híbrido (`0 MB VRAM`, `640×640` / `512×512`)
 | Característica | Resolución | Tiempo CPU Medido | Calidad |
 | :--- | :---: | :---: | :---: |
@@ -152,7 +171,7 @@ Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--p
 ### Opción A — Ruedas precompiladas (`cp310-abi3`, 5 segundos)
 Desde `v0.2.4`, cada Release incluye wheels precompilados (compatibles con Python **3.10 – 3.14**) para **Linux `x86_64`**, **Linux `aarch64`**, **macOS `arm64`** y **Windows `x64`**:
 ```bash
-pip install graphaxis-1.2.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces
@@ -186,8 +205,8 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 - **9 Expert Packs integrados (`.gpack`):** `marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`.
 - **12 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d` y `compose_2dgs`; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
 - **Endpoints REST (`FastAPI`):** `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine` y `/v1/graph/select_regions` con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
-- **Los 3 pilares completos (`v1.1.0 – v1.2.0`):** (1) `HybridDirectorPipeline` (`Director → Refiner opcional 1–4 pasos → Re-Stamp de texto nítido`) + selección semántica sin SAM/GroundingDINO; (2) compositor de escenas 2DGS sobre Qdrant (`register_2dgs_image` + `compose_2dgs_scene` con sombras, recolor OKLCH e iluminación); (3) raytracer BVH PBR `.obj`/`.glb` + texturas albedo + HDRI en Rust puro (`~73 ms` para `6,144` triángulos a `640×640`, `0 VRAM`).
-- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **103 pruebas pytest** y **5 unit tests en Rust** (0 warnings).
+- **Los 3 pilares completos + Perfiles Configurables (`v1.1.0 – v1.3.0`):** (1) `HybridDirectorPipeline` (`Director → Refiner opcional 1–4 pasos → Re-Stamp de texto nítido`) + selección semántica sin SAM/GroundingDINO; (2) compositor de escenas 2DGS sobre Qdrant (`register_2dgs_image` + `compose_2dgs_scene` con sombras, recolor OKLCH e iluminación); (3) raytracer BVH PBR `.obj`/`.glb` + texturas albedo + HDRI + caché BVH en Rust puro (`32.99 ms` `ultra_fast` / `60.86 ms` `studio_max` para `6,144` triángulos a `640×640`, `0 VRAM`); (4) `GraphAxisConfig` (`ultra_fast`/`balanced`/`studio_max`/`custom`), `META quality=...`, `GRAPHAXIS_QUALITY`, caché LRU (`~1 ms` hit) y `GET /v1/config`.
+- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **120 pruebas pytest** y **8 unit tests en Rust** (0 warnings).
 - **Open WebUI:** *Admin → Settings → Images → OpenAI* apuntando a `http://127.0.0.1:8787/v1` (modelo `graphaxis`).
 - **n8n:** nodo HTTP Request `POST http://127.0.0.1:8787/v1/images/generations` con `{"demo":"02_marketing_poster","size":"864x1080","n":1}`.
 - **Ollama / `llama.cpp` / vLLM / FastAPI:** `graphaxis gen "atardecer sobre montañas" -o sunset.png --provider ollama --model qwen2.5:14b --expert illustration_landscape:1.0`.

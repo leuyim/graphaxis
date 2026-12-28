@@ -339,11 +339,13 @@ fn calc_soft_shadow(ro: V3, rd: V3, t_min: f32, t_max: f32, k: f32, nodes: &[Nod
 }
 
 #[inline]
-fn calc_ao(pos: V3, n: V3, nodes: &[Node3D], ico: &[V3; 12]) -> f32 {
+fn calc_ao(pos: V3, n: V3, nodes: &[Node3D], ico: &[V3; 12], samples: usize) -> f32 {
     let mut occ = 0.0f32;
     let mut sca = 1.0f32;
-    for i in 0..5 {
-        let h = 0.02 + 0.095 * i as f32;
+    let n_s = samples.clamp(1, 8);
+    let step = if n_s <= 3 { 0.135 } else if n_s == 4 { 0.11 } else { 0.095 };
+    for i in 0..n_s {
+        let h = 0.02 + step * i as f32;
         let (d, _) = map_scene(pos.add(n.mul(h)), nodes, ico);
         occ += (h - d) * sca;
         sca *= 0.72;
@@ -657,6 +659,12 @@ pub fn render_3d(
     let ambient = scene.meta.ambient.clamp(0.05, 1.5);
     let seed = scene.meta.seed as f32;
     let gi_strength = if scene.meta.gi.is_finite() { scene.meta.gi.clamp(0.0, 2.0) } else { 0.0 };
+    let (march_steps, refl_steps, refr_steps, ao_samples, gi_rays): (usize, usize, usize, usize, usize) =
+        match scene.meta.quality.trim().to_ascii_lowercase().as_str() {
+            "ultra_fast" | "fast" | "draft" => (72, 16, 12, 3, 4),
+            "studio_max" | "max" | "cinema" | "studio" => (160, 36, 24, 5, 6),
+            _ => (108, 24, 18, 4, 6),
+        };
 
     let cam: Camera3D = scene.camera.clone().unwrap_or_default();
     let ro = V3::new(cam.pos[0], cam.pos[1], cam.pos[2]);
@@ -734,7 +742,7 @@ pub fn render_3d(
         }
 
         let v = rd.mul(-1.0);
-        let ao = calc_ao(hit_pos, n, &nodes, &ico);
+        let ao = calc_ao(hit_pos, n, &nodes, &ico, ao_samples);
         let refl_dir = rd.reflect(n).norm();
         let ibl_spec = sample_sky_ibl(refl_dir, &sky, [bg[0], bg[1], bg[2]]);
         let ibl_diff = sample_sky_ibl(n, &sky, [bg[0], bg[1], bg[2]]);
@@ -775,8 +783,8 @@ pub fn render_3d(
             col = col.add(albedo.mul(node.mat.emissive * 1.15));
         }
 
-        // Deterministic 6-direction hemisphere Radiance GI colored light bounce (0 noise)
-        if allow_bounce && gi_strength > 0.001 {
+        // Deterministic hemisphere Radiance GI colored light bounce (0 noise)
+        if allow_bounce && gi_strength > 0.001 && gi_rays > 0 {
             let up_ref = if n.y.abs() > 0.9 { V3::new(1.0, 0.0, 0.0) } else { V3::new(0.0, 1.0, 0.0) };
             let tan_u = n.cross(up_ref).norm();
             let tan_v = n.cross(tan_u).norm();
@@ -791,8 +799,9 @@ pub fn render_3d(
                 n.mul(tilt_c).add(tan_u.mul(-0.809 * tilt_s)).add(tan_v.mul(-0.588 * tilt_s)).norm(),
                 n.mul(tilt_c).add(tan_u.mul(0.309 * tilt_s)).add(tan_v.mul(-0.951 * tilt_s)).norm(),
             ];
+            let active_rays = gi_rays.min(dirs.len());
             let gi_ro = hit_pos.add(n.mul(0.025));
-            for gdir in dirs {
+            for &gdir in &dirs[..active_rays] {
                 let mut gt = 0.03f32;
                 let mut hit_gi = false;
                 for _ in 0..14 {
@@ -824,7 +833,7 @@ pub fn render_3d(
                     gi_acc = gi_acc.add(s_ibl.mul(0.28));
                 }
             }
-            let gi_avg = gi_acc.mul((1.0 / 6.0) * gi_strength * 1.15 * (1.0 - metal * 0.75));
+            let gi_avg = gi_acc.mul((1.0 / active_rays.max(1) as f32) * gi_strength * 1.15 * (1.0 - metal * 0.75));
             col = col.add(V3::new(albedo.x * gi_avg.x, albedo.y * gi_avg.y, albedo.z * gi_avg.z));
             // Add soft proximity radiance bounce from emissive scene spheres/objects
             for (ei, en) in nodes.iter().enumerate() {
@@ -858,7 +867,7 @@ pub fn render_3d(
             let mut refl_col = ibl_spec;
             let b_ro = hit_pos.add(n.mul(0.016));
             let mut bt = 0.02f32;
-            for _ in 0..32 {
+            for _ in 0..refl_steps {
                 let bp = b_ro.add(refl_dir.mul(bt));
                 let (bd, bi) = map_scene(bp, &nodes, &ico);
                 if bd < 0.002 {
@@ -896,7 +905,7 @@ pub fn render_3d(
                     let mut bg_col = sample_sky_ibl(refr_dir, &sky, [bg[0], bg[1], bg[2]]);
                     let r_ro = hit_pos.sub(n.mul(0.03));
                     let mut rt = 0.05f32;
-                    for _ in 0..24 {
+                    for _ in 0..refr_steps {
                         let rp = r_ro.add(refr_dir.mul(rt));
                         let (rdst, ri) = map_scene(rp, &nodes, &ico);
                         if rdst < 0.004 {
@@ -951,16 +960,17 @@ pub fn render_3d(
 
                 let mut t = 0.0f32;
                 let mut hit: Option<(V3, usize)> = None;
-                for _ in 0..144 {
+                for _ in 0..march_steps {
                     let wp = ro.add(rd.mul(t));
                     let (d, ni) = map_scene(wp, &nodes, &ico);
-                    if d < 0.001 {
+                    let hit_eps = 0.0008 + 0.0005 * t;
+                    if d < hit_eps {
                         if let Some(idx) = ni {
                             hit = Some((wp, idx));
                         }
                         break;
                     }
-                    t += d.max(0.003);
+                    t += d.max(0.0035);
                     if t > t_max {
                         break;
                     }

@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image, UnidentifiedImageError
 
 from .. import __version__
+from ..config import GraphAxisConfig, normalize_quality
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine
 from ..engine.svg_import import svg_to_graph
@@ -52,6 +53,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "width": {"type": "integer", "default": 512},
                 "height": {"type": "integer", "default": 512},
                 "device": {"type": "string", "enum": ["auto", "gpu", "cpu", "npu"], "default": "auto"},
+                "quality": {"type": "string", "enum": ["ultra_fast", "balanced", "studio_max"], "default": "balanced"},
                 "include_svg": {"type": "boolean", "default": False},
             },
             "required": ["gax"],
@@ -176,6 +178,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "refiner_model": {"type": "string", "default": ""},
                 "strength": {"type": "number", "default": 0.42},
                 "steps": {"type": "integer", "default": 4},
+                "quality": {"type": "string", "enum": ["ultra_fast", "balanced", "studio_max"], "default": "balanced"},
                 "preserve_text": {"type": "boolean", "default": True},
             },
             "required": ["gax"],
@@ -195,6 +198,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "metallic": {"type": "number", "default": 0.82},
                 "roughness": {"type": "number", "default": 0.22},
                 "sky": {"type": "string", "enum": ["studio", "white_studio", "sunset", "cyber", "night"], "default": "studio"},
+                "quality": {"type": "string", "enum": ["ultra_fast", "balanced", "studio_max"], "default": "balanced"},
             },
         },
     },
@@ -291,6 +295,7 @@ class GraphAxisMCPServer:
                 width=_safe_int_param(args.get("width"), "width", 512, 16, 4096),
                 height=_safe_int_param(args.get("height"), "height", 512, 16, 4096),
                 device=args.get("device", self.device),
+                quality=args.get("quality"),
                 include_svg=bool(args.get("include_svg", False)),
             )
             audit = analyze_render(res)
@@ -559,7 +564,12 @@ class GraphAxisMCPServer:
                 strength=strength_val,
             )
             refiner = UniversalPhotoRefiner(cfg) if prov != "none" else None
-            pipe = HybridDirectorPipeline(engine=self.engine, refiner=refiner)
+            eng = (
+                GraphAxisEngine(config=GraphAxisConfig.from_preset(str(args["quality"]), device=self.device))
+                if args.get("quality")
+                else self.engine
+            )
+            pipe = HybridDirectorPipeline(engine=eng, refiner=refiner)
             res = pipe.run(
                 args["gax"],
                 prompt=str(args.get("prompt") or ""),
@@ -607,6 +617,7 @@ class GraphAxisMCPServer:
                 metallic=max(0.0, min(1.0, float(args.get("metallic", 0.82)))),
                 roughness=max(0.05, min(1.0, float(args.get("roughness", 0.22)))),
                 sky=str(args.get("sky", "studio")),  # type: ignore[arg-type]
+                quality=normalize_quality(args.get("quality")),  # type: ignore[arg-type]
             )
             res_m = render_mesh_bytes(data, fmt, width=w, height=h, material=mat)
             return {

@@ -49,6 +49,8 @@ pub struct SceneMeta {
     pub sky: String,
     #[serde(default)]
     pub gi: f32,
+    #[serde(default = "default_quality")]
+    pub quality: String,
 }
 
 impl Default for SceneMeta {
@@ -72,6 +74,7 @@ impl Default for SceneMeta {
             mode: default_mode(),
             sky: default_sky(),
             gi: 0.0,
+            quality: default_quality(),
         }
     }
 }
@@ -86,6 +89,7 @@ fn default_focus_z() -> f32 { 0.5 }
 fn default_bloom_threshold() -> f32 { 0.72 }
 fn default_mode() -> String { "2d".to_string() }
 fn default_sky() -> String { "studio".to_string() }
+fn default_quality() -> String { "balanced".to_string() }
 fn default_texture() -> String { "none".to_string() }
 fn default_tex_scale() -> f32 { 8.0 }
 fn default_ior() -> f32 { 1.5 }

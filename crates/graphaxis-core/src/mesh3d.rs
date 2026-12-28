@@ -9,12 +9,90 @@ use crate::postfx;
 use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 pub const MAX_MESH_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TRIANGLES: usize = 100_000;
 pub const MAX_MESH_DIM: u32 = 2048;
 const MAX_BVH_DEPTH: usize = 48;
+const MAX_BVH_CACHE_ENTRIES: usize = 8;
+
+struct CachedBvh {
+    tris: Vec<Tri>,
+    indices: Vec<u32>,
+    bvh_nodes: Vec<BvhNode>,
+    glb_color: Option<[f32; 3]>,
+    glb_metallic: Option<f32>,
+    glb_roughness: Option<f32>,
+}
+
+static BVH_CACHE: OnceLock<Mutex<Vec<(u64, Arc<CachedBvh>)>>> = OnceLock::new();
+
+#[inline]
+fn fnv1a_hash_mesh(bytes: &[u8], fmt: &str, auto_center: bool, rot_y_deg: f32) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |hash: &mut u64, data: &[u8]| {
+        for &b in data {
+            *hash ^= b as u64;
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, fmt.as_bytes());
+    mix(&mut h, &[auto_center as u8]);
+    mix(&mut h, &rot_y_deg.to_bits().to_le_bytes());
+    mix(&mut h, &(bytes.len() as u64).to_le_bytes());
+    mix(&mut h, bytes);
+    h
+}
+
+fn get_or_build_bvh(
+    mesh_bytes: &[u8],
+    format: &str,
+    auto_center: bool,
+    rot_y_deg: f32,
+) -> Result<(Arc<CachedBvh>, bool), String> {
+    let fmt = format.trim().to_ascii_lowercase();
+    let key = fnv1a_hash_mesh(mesh_bytes, &fmt, auto_center, rot_y_deg);
+    let cache = BVH_CACHE.get_or_init(|| Mutex::new(Vec::with_capacity(MAX_BVH_CACHE_ENTRIES)));
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
+            let entry = guard.remove(pos);
+            let hit = Arc::clone(&entry.1);
+            guard.push(entry);
+            return Ok((hit, true));
+        }
+    }
+
+    let mut parsed = match fmt.as_str() {
+        "obj" => parse_obj(mesh_bytes)?,
+        "glb" | "gltf" => parse_glb(mesh_bytes)?,
+        other => return Err(format!("Unsupported mesh format '{other}'. Expected 'obj' or 'glb'.")),
+    };
+    transform_mesh(&mut parsed.tris, auto_center, rot_y_deg);
+    let tri_count = parsed.tris.len();
+    let mut indices: Vec<u32> = (0..tri_count as u32).collect();
+    let mut bvh_nodes: Vec<BvhNode> = Vec::with_capacity(tri_count * 2);
+    build_bvh_recursive(&parsed.tris, &mut indices, &mut bvh_nodes, 0, tri_count, 0);
+
+    let built = Arc::new(CachedBvh {
+        tris: parsed.tris,
+        indices,
+        bvh_nodes,
+        glb_color: parsed.glb_color,
+        glb_metallic: parsed.glb_metallic,
+        glb_roughness: parsed.glb_roughness,
+    });
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !guard.iter().any(|(k, _)| *k == key) {
+        if guard.len() >= MAX_BVH_CACHE_ENTRIES {
+            guard.remove(0);
+        }
+        guard.push((key, Arc::clone(&built)));
+    }
+    Ok((built, false))
+}
 
 #[derive(Clone, Copy, Debug)]
 struct V3 {
@@ -145,6 +223,12 @@ pub struct MeshMatCfg {
     pub bloom: f32,
     #[serde(default = "default_vignette")]
     pub vignette: f32,
+    #[serde(default)]
+    pub shadow_samples: Option<u8>,
+    #[serde(default = "default_true")]
+    pub reflections: bool,
+    #[serde(default = "default_mesh_quality")]
+    pub quality: String,
 }
 
 fn default_base_color() -> [f32; 3] { [0.92, 0.78, 0.42] }
@@ -155,6 +239,7 @@ fn default_sky() -> String { "studio".to_string() }
 fn default_exposure() -> f32 { 1.05 }
 fn default_bloom() -> f32 { 0.15 }
 fn default_vignette() -> f32 { 0.16 }
+fn default_mesh_quality() -> String { "balanced".to_string() }
 
 impl Default for MeshMatCfg {
     fn default() -> Self {
@@ -168,6 +253,9 @@ impl Default for MeshMatCfg {
             exposure: default_exposure(),
             bloom: default_bloom(),
             vignette: default_vignette(),
+            shadow_samples: None,
+            reflections: true,
+            quality: default_mesh_quality(),
         }
     }
 }
@@ -849,17 +937,11 @@ pub fn render_mesh3d(
     let h = height as usize;
     let total = w.checked_mul(h).ok_or("Dimension overflow.")?;
 
-    let mut parsed = match format.trim().to_ascii_lowercase().as_str() {
-        "obj" => parse_obj(mesh_bytes)?,
-        "glb" | "gltf" => parse_glb(mesh_bytes)?,
-        other => return Err(format!("Unsupported mesh format '{other}'. Expected 'obj' or 'glb'.")),
-    };
-    transform_mesh(&mut parsed.tris, cam.auto_center, cam.rot_y_deg);
-    let tri_count = parsed.tris.len();
-
-    let mut indices: Vec<u32> = (0..tri_count as u32).collect();
-    let mut bvh_nodes: Vec<BvhNode> = Vec::with_capacity(tri_count * 2);
-    build_bvh_recursive(&parsed.tris, &mut indices, &mut bvh_nodes, 0, tri_count, 0);
+    let (cached, _bvh_hit) = get_or_build_bvh(mesh_bytes, format, cam.auto_center, cam.rot_y_deg)?;
+    let tri_count = cached.tris.len();
+    let tris = &cached.tris;
+    let indices = &cached.indices;
+    let bvh_nodes = &cached.bvh_nodes;
 
     let ro = V3::new(cam.pos[0], cam.pos[1], cam.pos[2]);
     let look = V3::new(cam.look_at[0], cam.look_at[1], cam.look_at[2]);
@@ -872,11 +954,18 @@ pub fn render_mesh3d(
     let focal = 1.0 / (fov_rad * 0.5).tan();
     let aspect = width as f32 / height as f32;
 
-    let base_c = parsed.glb_color.unwrap_or(mat.base_color);
-    let metallic = parsed.glb_metallic.unwrap_or(mat.metallic).clamp(0.0, 1.0);
-    let roughness = parsed.glb_roughness.unwrap_or(mat.roughness).clamp(0.05, 1.0);
+    let base_c = cached.glb_color.unwrap_or(mat.base_color);
+    let metallic = cached.glb_metallic.unwrap_or(mat.metallic).clamp(0.0, 1.0);
+    let roughness = cached.glb_roughness.unwrap_or(mat.roughness).clamp(0.05, 1.0);
     let sky = mat.sky.trim().to_ascii_lowercase();
     let floor_pat = mat.floor_pattern.trim().to_ascii_lowercase();
+    let default_shadows = match mat.quality.trim().to_ascii_lowercase().as_str() {
+        "ultra_fast" | "fast" | "draft" => 1usize,
+        "studio_max" | "max" | "cinema" | "studio" => 4usize,
+        _ => 2usize,
+    };
+    let n_shadow = mat.shadow_samples.map(|v| (v as usize).min(4)).unwrap_or(default_shadows);
+    let allow_reflections = mat.reflections;
 
     let key_dir = V3::new(0.62, 0.72, 0.34).norm();
     let fill_dir = V3::new(-0.68, 0.44, 0.58).norm();
@@ -884,6 +973,7 @@ pub fn render_mesh3d(
         V3::new(0.0, 0.0, 0.0),
         V3::new(0.07, 0.0, -0.05),
         V3::new(-0.06, 0.0, 0.06),
+        V3::new(0.04, 0.0, 0.07),
     ];
 
     let shade_mesh = |hp: V3, n: V3, uv: [f32; 2], rd: V3, allow_refl: bool| -> V3 {
@@ -903,16 +993,20 @@ pub fn render_mesh3d(
         let f0 = 0.04 * (1.0 - metallic) + 0.96 * metallic;
         let fresnel = f0 + (1.0 - f0) * (1.0 - ndv).clamp(0.0, 1.0).powi(5);
 
-        // 3-sample soft BVH shadow on key light
+        // Configurable soft BVH shadow on key light (0..4 samples)
         let s_ro = hp.add(n.mul(0.004));
-        let mut vis = 0.0f32;
-        for jit in &shadow_jitters {
-            let ld = key_dir.add(*jit).norm();
-            if !occluded_bvh(s_ro, ld, &parsed.tris, &indices, &bvh_nodes, 12.0) {
-                vis += 1.0;
+        let vis = if n_shadow == 0 {
+            1.0f32
+        } else {
+            let mut acc = 0.0f32;
+            for jit in &shadow_jitters[..n_shadow] {
+                let ld = key_dir.add(*jit).norm();
+                if !occluded_bvh(s_ro, ld, tris, indices, bvh_nodes, 12.0) {
+                    acc += 1.0;
+                }
             }
-        }
-        vis /= shadow_jitters.len() as f32;
+            acc / n_shadow as f32
+        };
 
         let diff_k = 1.0 - metallic * 0.85;
         let ndl_key = n.dot(key_dir).max(0.0);
@@ -933,8 +1027,8 @@ pub fn render_mesh3d(
         if allow_refl {
             let refl_rd = rd.reflect(n).norm();
             let r_ro = hp.add(n.mul(0.004));
-            let env_c = if let Some((rt, ru, rv, rti)) = intersect_bvh(r_ro, refl_rd, &parsed.tris, &indices, &bvh_nodes, 12.0) {
-                let rtr = &parsed.tris[rti];
+            let env_c = if let Some((rt, ru, rv, rti)) = intersect_bvh(r_ro, refl_rd, tris, indices, bvh_nodes, 12.0) {
+                let rtr = &tris[rti];
                 let rw = 1.0 - ru - rv;
                 let rn = rtr.n0.mul(rw).add(rtr.n1.mul(ru)).add(rtr.n2.mul(rv)).norm();
                 let r_alb = V3::new(base_c[0], base_c[1], base_c[2]);
@@ -962,7 +1056,7 @@ pub fn render_mesh3d(
                 let uv_x = (((px as f32 + 0.5) / w as f32) * 2.0 - 1.0) * aspect;
                 let rd = forward.mul(focal).add(right.mul(uv_x)).add(up.mul(uv_y)).norm();
 
-                let mesh_hit = intersect_bvh(ro, rd, &parsed.tris, &indices, &bvh_nodes, 30.0);
+                let mesh_hit = intersect_bvh(ro, rd, tris, indices, bvh_nodes, 30.0);
                 let floor_t = if mat.floor && rd.y < -1e-4 {
                     let ft = -ro.y / rd.y;
                     if ft > 1e-4 && ft < 30.0 { Some(ft) } else { None }
@@ -978,7 +1072,7 @@ pub fn render_mesh3d(
 
                 if mesh_wins {
                     let (mt, u, v, ti) = mesh_hit.unwrap();
-                    let tr = &parsed.tris[ti];
+                    let tr = &tris[ti];
                     let bw = 1.0 - u - v;
                     let mut n = tr.n0.mul(bw).add(tr.n1.mul(u)).add(tr.n2.mul(v)).norm();
                     if n.dot(rd) > 0.0 {
@@ -989,7 +1083,7 @@ pub fn render_mesh3d(
                         tr.uv0[0] * bw + tr.uv1[0] * u + tr.uv2[0] * v,
                         tr.uv0[1] * bw + tr.uv1[1] * u + tr.uv2[1] * v,
                     ];
-                    let col = shade_mesh(hp, n, uv, rd, true);
+                    let col = shade_mesh(hp, n, uv, rd, allow_reflections);
                     r_hdr[px] = col.to_arr();
                     r_dep[px] = (1.0 - (mt / 20.0).clamp(0.0, 1.0)).clamp(0.01, 1.0);
                     let ni = px * 3;
@@ -1013,30 +1107,36 @@ pub fn render_mesh3d(
                             V3::new(0.07, 0.10, 0.15).add(V3::new(0.14, 0.24, 0.36).mul(line))
                         }
                     };
-                    // Soft BVH shadow from mesh on floor
+                    // Configurable soft BVH shadow from mesh on floor
                     let s_ro = hp.add(V3::new(0.0, 0.004, 0.0));
-                    let mut vis = 0.0f32;
-                    for jit in &shadow_jitters {
-                        let ld = key_dir.add(*jit).norm();
-                        if !occluded_bvh(s_ro, ld, &parsed.tris, &indices, &bvh_nodes, 12.0) {
-                            vis += 1.0;
+                    let vis = if n_shadow == 0 {
+                        1.0f32
+                    } else {
+                        let mut acc = 0.0f32;
+                        for jit in &shadow_jitters[..n_shadow] {
+                            let ld = key_dir.add(*jit).norm();
+                            if !occluded_bvh(s_ro, ld, tris, indices, bvh_nodes, 12.0) {
+                                acc += 1.0;
+                            }
                         }
-                    }
-                    vis /= shadow_jitters.len() as f32;
+                        acc / n_shadow as f32
+                    };
                     let mut fcol = base_f.mul(0.28 + 0.72 * vis);
 
                     // Glossy floor reflection of the mesh
-                    let refl_rd = rd.reflect(fnrm).norm();
-                    if let Some((rt, ru, rv, rti)) = intersect_bvh(s_ro, refl_rd, &parsed.tris, &indices, &bvh_nodes, 12.0) {
-                        let rtr = &parsed.tris[rti];
-                        let rw = 1.0 - ru - rv;
-                        let rn = rtr.n0.mul(rw).add(rtr.n1.mul(ru)).add(rtr.n2.mul(rv)).norm();
-                        let ruv = [
-                            rtr.uv0[0] * rw + rtr.uv1[0] * ru + rtr.uv2[0] * rv,
-                            rtr.uv0[1] * rw + rtr.uv1[1] * ru + rtr.uv2[1] * rv,
-                        ];
-                        let rc = shade_mesh(s_ro.add(refl_rd.mul(rt)), rn, ruv, refl_rd, false);
-                        fcol = fcol.mul(0.76).add(rc.mul(0.24));
+                    if allow_reflections {
+                        let refl_rd = rd.reflect(fnrm).norm();
+                        if let Some((rt, ru, rv, rti)) = intersect_bvh(s_ro, refl_rd, tris, indices, bvh_nodes, 12.0) {
+                            let rtr = &tris[rti];
+                            let rw = 1.0 - ru - rv;
+                            let rn = rtr.n0.mul(rw).add(rtr.n1.mul(ru)).add(rtr.n2.mul(rv)).norm();
+                            let ruv = [
+                                rtr.uv0[0] * rw + rtr.uv1[0] * ru + rtr.uv2[0] * rv,
+                                rtr.uv0[1] * rw + rtr.uv1[1] * ru + rtr.uv2[1] * rv,
+                            ];
+                            let rc = shade_mesh(s_ro.add(refl_rd.mul(rt)), rn, ruv, refl_rd, false);
+                            fcol = fcol.mul(0.76).add(rc.mul(0.24));
+                        }
                     }
 
                     // Horizon fade into sky
@@ -1146,6 +1246,43 @@ f 2 5 4 3\n";
         assert!(out.bvh_nodes >= 1);
         assert!(out.masks.iter().any(|&m| m == 1), "mesh should be visible");
         assert!(out.masks.iter().any(|&m| m == 2), "floor should be visible");
+    }
+
+    #[test]
+    fn test_bvh_cache_hit_and_shadow_reflection_flags() {
+        let obj = "\
+v 0 1 0\n\
+v -1 0 1\n\
+v 1 0 1\n\
+v 1 0 -1\n\
+v -1 0 -1\n\
+f 1 2 3\n\
+f 1 3 4\n\
+f 1 4 5\n\
+f 1 5 2\n\
+f 2 5 4 3\n";
+        let (b1, hit1) = get_or_build_bvh(obj.as_bytes(), "obj", true, 12.5).expect("build ok");
+        let (b2, hit2) = get_or_build_bvh(obj.as_bytes(), "obj", true, 12.5).expect("cache ok");
+        assert!(hit2 || !hit1);
+        assert!(Arc::ptr_eq(&b1, &b2), "second lookup must hit cached Arc<CachedBvh>");
+
+        let mut fast_mat = MeshMatCfg::default();
+        fast_mat.quality = "ultra_fast".to_string();
+        fast_mat.shadow_samples = Some(0);
+        fast_mat.reflections = false;
+        let out_fast = render_mesh3d(
+            obj.as_bytes(),
+            "obj",
+            64,
+            64,
+            &MeshCameraCfg::default(),
+            &fast_mat,
+            None,
+            None,
+        )
+        .expect("fast mesh render ok");
+        assert_eq!(out_fast.rgba.len(), 64 * 64 * 4);
+        assert!(out_fast.masks.iter().any(|&m| m == 1));
     }
 
     #[test]

@@ -20,6 +20,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from .. import __version__
+from ..config import GraphAxisConfig, list_presets, normalize_quality
 from ..demos import DEMO_SCENES
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices, validate_device_name
@@ -104,6 +105,7 @@ class RenderRequest(BaseModel):
     width: Optional[int] = Field(default=None, ge=16, le=4096)
     height: Optional[int] = Field(default=None, ge=16, le=4096)
     device: Optional[str] = Field(default=None, max_length=32)
+    quality: Optional[str] = Field(default=None, max_length=24)
     include_channels: bool = False
     include_svg: bool = False
 
@@ -167,6 +169,7 @@ class RefineRequest(BaseModel):
     width: Optional[int] = Field(default=None, ge=16, le=2048)
     height: Optional[int] = Field(default=None, ge=16, le=2048)
     device: Optional[str] = Field(default=None, max_length=32)
+    quality: Optional[str] = Field(default=None, max_length=24)
     refiner_provider: str = Field(default="none", max_length=32)
     refiner_url: str = Field(default="", max_length=512)
     refiner_model: str = Field(default="", max_length=128)
@@ -268,6 +271,15 @@ def create_app(
     def v1_devices():
         return probe_devices()
 
+    @app.get("/v1/config")
+    def v1_config():
+        cfg = GraphAxisConfig.from_env(device=device)
+        return {
+            "version": __version__,
+            "active": cfg.public_dict(),
+            "presets": list_presets(),
+        }
+
     @app.get("/v1/experts")
     def v1_experts():
         return [
@@ -320,7 +332,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="Provide either 'gax' or 'scene'.")
         try:
             engine = GraphAxisEngine(device=req.device or device)
-            res = engine.render(source, width=req.width, height=req.height, include_svg=req.include_svg)
+            res = engine.render(source, width=req.width, height=req.height, quality=req.quality, include_svg=req.include_svg)
             return _serialize_render(res, req.include_channels, req.include_svg)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid scene: {sanitize_error_message(exc)}") from exc
@@ -681,7 +693,8 @@ def create_app(
                 strength=req.strength,
             )
             refiner = UniversalPhotoRefiner(cfg) if prov != "none" else None
-            eng = GraphAxisEngine(device=req.device or device)
+            cfg_obj = GraphAxisConfig.from_preset(req.quality, device=req.device or device) if req.quality else GraphAxisConfig.from_env(device=req.device or device)
+            eng = GraphAxisEngine(config=cfg_obj)
             pipe = HybridDirectorPipeline(engine=eng, refiner=refiner)
             res = pipe.run(
                 req.gax,
@@ -734,6 +747,7 @@ def create_app(
         metallic: float = Form(0.82),
         roughness: float = Form(0.22),
         sky: str = Form("studio"),
+        quality: str = Form("balanced"),
         texture: Optional[UploadFile] = File(None),
         hdri: Optional[UploadFile] = File(None),
     ):
@@ -754,10 +768,12 @@ def create_app(
                 raise HTTPException(status_code=400, detail="Provide 'mesh' file upload or preset='torus_knot'.")
             tex_arr = _safe_open_image(await _read_upload_bounded(texture)) if texture is not None else None
             hdri_arr = _safe_open_image(await _read_upload_bounded(hdri)) if hdri is not None else None
+            q_norm = normalize_quality(quality)
             mat = MeshMaterial(
                 metallic=max(0.0, min(1.0, float(metallic))),
                 roughness=max(0.05, min(1.0, float(roughness))),
                 sky=sky if sky in ("studio", "white_studio", "sunset", "cyber", "night") else "studio",  # type: ignore[arg-type]
+                quality=q_norm,  # type: ignore[arg-type]
             )
             res_m = render_mesh_bytes(
                 m_bytes,

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
+from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
 from .ir.patch import apply_patch
@@ -75,6 +76,10 @@ from .llm import AgenticGraphGenerator, GenerationOutcome, LLMClient, LLMConfig
 
 __all__ = [
     "__version__",
+    "GraphAxisConfig",
+    "QualityPreset",
+    "list_presets",
+    "normalize_quality",
     "KNOWN_PRIMITIVES",
     "gax_syntax_reference",
     "GraphAxisEngine",

@@ -12,6 +12,7 @@ from .schema import (
     VALID_BLENDS,
     VALID_MODES,
     VALID_PATTERNS,
+    VALID_QUALITIES,
     VALID_SKIES,
     VALID_TEXTURES,
     VALID_TONEMAPS,
@@ -170,6 +171,17 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
         if "sky" in meta:
             sk = str(meta["sky"]).strip().lower()
             meta["sky"] = sk if sk in VALID_SKIES else "studio"
+        if "quality" in meta:
+            ql = str(meta["quality"]).strip().lower()
+            if ql in VALID_QUALITIES:
+                meta["quality"] = ql
+            elif ql in ("fast", "draft", "preview", "turbo", "ultra"):
+                meta["quality"] = "ultra_fast"
+            elif ql in ("max", "cinema", "studio", "high"):
+                meta["quality"] = "studio_max"
+            else:
+                warnings.append(f"Unknown quality '{ql}'; reset to 'balanced'.")
+                meta["quality"] = "balanced"
         if "gi" in meta and isinstance(meta["gi"], (int, float)):
             meta["gi"] = max(0.0, min(3.0, float(meta["gi"])))
         if "exposure" in meta and isinstance(meta["exposure"], (int, float)):

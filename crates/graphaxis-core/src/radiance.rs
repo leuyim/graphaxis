@@ -177,6 +177,19 @@ pub fn apply_radiance_cascades_2d(
     height: usize,
     gi_strength: f32,
 ) {
+    apply_radiance_cascades_2d_cfg(hdr_rgb, emissive_map, opacity_map, width, height, gi_strength, 192);
+}
+
+/// Configurable variant allowing adaptive probe grid resolution (`max_grid` clamped 48..=256).
+pub fn apply_radiance_cascades_2d_cfg(
+    hdr_rgb: &mut [[f32; 3]],
+    emissive_map: &[[f32; 3]],
+    opacity_map: &[f32],
+    width: usize,
+    height: usize,
+    gi_strength: f32,
+    max_grid: usize,
+) {
     let strength = if gi_strength.is_finite() {
         gi_strength.clamp(0.0, 2.0)
     } else {
@@ -190,8 +203,9 @@ pub fn apply_radiance_cascades_2d(
         return;
     }
 
-    // Build compact working emission & occluder grid (max 192 px on long edge)
-    let scale = (192.0 / (width.max(height) as f32)).min(1.0);
+    // Build compact working emission & occluder grid (clamped max_grid px on long edge)
+    let cap = max_grid.clamp(48, 256) as f32;
+    let scale = (cap / (width.max(height) as f32)).min(1.0);
     let gw = ((width as f32 * scale).round() as usize).max(24);
     let gh = ((height as f32 * scale).round() as usize).max(24);
     let mut em_grid = vec![[0.0f32; 3]; gw * gh];

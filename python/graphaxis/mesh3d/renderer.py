@@ -56,6 +56,9 @@ class MeshMaterial(BaseModel):
     exposure: float = Field(default=1.05, ge=0.2, le=4.0)
     bloom: float = Field(default=0.16, ge=0.0, le=1.5)
     vignette: float = Field(default=0.16, ge=0.0, le=1.0)
+    shadow_samples: Optional[int] = Field(default=None, ge=0, le=4)
+    reflections: bool = True
+    quality: Literal["ultra_fast", "balanced", "studio_max"] = "balanced"
 
 
 @dataclass

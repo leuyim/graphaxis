@@ -131,7 +131,7 @@ def parse_gax(text: str) -> SceneGraph:
             kv = _parse_kv(rest)
             if "background" in kv and isinstance(kv["background"], str):
                 kv["background"] = expand_hex(kv["background"])
-            for ek in ("tonemap", "mode", "sky"):
+            for ek in ("tonemap", "mode", "sky", "quality"):
                 if ek in kv and isinstance(kv[ek], str):
                     kv[ek] = kv[ek].strip().lower()
             meta = SceneMeta(**{**meta.model_dump(), **kv})
@@ -384,6 +384,8 @@ def scene_to_gax(scene: SceneGraph) -> str:
         meta_toks.append(f"sky={_safe_tok(m.sky)}")
     if m.gi > 0.0:
         meta_toks.append(f"gi={m.gi:.6g}")
+    if m.quality and m.quality != "balanced":
+        meta_toks.append(f"quality={_safe_tok(m.quality)}")
     lines.append(" ".join(meta_toks))
     if scene.camera is not None:
         cp = scene.camera.pos

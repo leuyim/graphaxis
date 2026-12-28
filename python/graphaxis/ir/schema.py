@@ -48,13 +48,14 @@ VALID_TONEMAPS = {"none", "aces", "reinhard"}
 VALID_MODES = {"2d", "3d"}
 VALID_SKIES = {"studio", "white_studio", "sunset", "cyber", "night", "none"}
 VALID_PATTERNS = {"none", "soccer", "checker", "stripes", "grid"}
+VALID_QUALITIES = {"ultra_fast", "balanced", "studio_max"}
 
 
 def gax_syntax_reference() -> str:
     """Return a compact, canonical `.gax` IR grammar reference for LLMs and agents."""
     return (
         "GAX IR (2D Cartesian [-1,1] y-up, higher z draws ON TOP; or 3D Raymarching PBR with META mode=3d):\n"
-        "Directives: META width= height= mode=2d|3d sky=studio|white_studio|sunset|cyber|night gi=0..2 tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
+        "Directives: META width= height= mode=2d|3d quality=ultra_fast|balanced|studio_max sky=studio|white_studio|sunset|cyber|night gi=0..2 tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
         "CAM pos=x,y,z look_at=x,y,z fov=38 (3D mode) | P 0:#hex ... | "
         "M 0:rough=,metal=,elev=,opacity=,bevel=,tex=none|leather|metal|marble|carbon|water|wood|fabric,bump=,tex_scale=,ior=,transmission=,pattern=none|soccer|checker|stripes|grid | "
         "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
@@ -103,8 +104,9 @@ class SceneMeta(BaseModel):
     mode: str = "2d"
     sky: str = "studio"
     gi: float = 0.0
+    quality: str = "balanced"
 
-    @field_validator("style", "background", "tonemap", "mode", "sky")
+    @field_validator("style", "background", "tonemap", "mode", "sky", "quality")
     @classmethod
     def _no_ctrl_meta(cls, v: str, info) -> str:
         return _reject_ctrl_chars(v, f"meta.{info.field_name}")

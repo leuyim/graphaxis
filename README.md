@@ -120,7 +120,27 @@ Measured on **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + 24-thread C
 
 > Zero CUDA, zero PyTorch, zero Docker required. `graphaxis` automatically selects `rust-wgpu` → `rust-cpu` → `python-numpy` and supports `--device auto|gpu|cpu|npu` (`npu` routes auxiliary ONNX ML workloads while rendering stays on GPU/CPU).
 
-### `v1.0.1` Hybrid WOW Engine CPU Benchmarks (`0 MB VRAM`, `640×640` / `512×512`)
+### `v1.3.0` Configurable Quality Profiles & Caching Benchmarks (`0 MB VRAM`, `640×640` CPU)
+
+Select speed/quality everywhere via `GRAPHAXIS_QUALITY=ultra_fast|balanced|studio_max`, `META quality=...`, `GraphAxisConfig.from_preset(...)`, FastAPI (`GET /v1/config` + `quality` param), or MCP:
+
+| Workload (`640×640` CPU) | `ultra_fast` (Speedup / SSIM / PSNR) | `balanced` (Speedup / SSIM / PSNR) | `studio_max` |
+| :--- | :---: | :---: | :---: |
+| **Mesh3D BVH PBR** (`6,144` tris) | **32.99 ms** (`1.85×` · `0.9894` · `39.80 dB`) | **42.29 ms** (`1.44×` · `0.9925` · `40.23 dB`) | 60.86 ms |
+| **2D Radiance Cascades GI** (`neon_gi_2d`) | **22.26 ms** (`1.20×` · `0.9980` · `51.33 dB`) | **24.45 ms** (`1.09×` · `0.9982` · `52.94 dB`) | 26.68 ms |
+| **3D GI Bounce** (`gi_color_bleed_3d`) | **110.65 ms** (`1.26×` · `0.9792` · `31.89 dB`) | **134.97 ms** (`1.03×` · `0.9993` · `51.41 dB`) | 138.90 ms |
+| **3D Glass/Chrome** (`chrome_glass_sculpture`) | **114.56 ms** (`1.15×` · `0.9808` · `32.85 dB`) | **124.81 ms** (`1.05×` · `0.9944` · `39.55 dB`) | 131.20 ms |
+| **3D PBR Soccer Ball** (`soccer_ball_3d`) | **91.74 ms** (`1.07×` · `0.9781` · `31.08 dB`) | **95.14 ms** (`1.03×` · `0.9957` · `41.41 dB`) | 98.02 ms |
+| **Bounded Engine LRU Cache Hit** | **0.94 – 1.53 ms** (deep-copy isolated) | **0.94 – 1.53 ms** | **0.94 – 1.53 ms** |
+
+```bash
+# Env defaults for FastAPI / MCP / CLI / Python
+export GRAPHAXIS_QUALITY=ultra_fast        # ultra_fast | balanced | studio_max | custom
+export GRAPHAXIS_CACHE_ENTRIES=32          # bounded LRU render cache (0..256)
+export GRAPHAXIS_DEVICE=auto               # auto | gpu | cpu | npu | numpy
+```
+
+### `v1.0.1` Hybrid WOW Engine Baseline (`0 MB VRAM`, `640×640` / `512×512`)
 | Engine Feature | Resolution | Measured CPU Time | Quality |
 | :--- | :---: | :---: | :---: |
 | **2D Radiance Cascades GI** (`gi_neon_studio/neon_gi_2d`) | 640 × 640 | **28.6 ms** | Zero noise |
@@ -157,14 +177,14 @@ Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (
 
 ## 7 Unified Pillars
 
-1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`103` pytest + `5` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
+1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`120` pytest + `8` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
 2. **Dual `graph2img` Renderer (`rust-wgpu` / `rust-cpu` / `python-numpy`)** — **16 2D primitives** (including `sdf_ring`, `sdf_arc`, `diffusion_curve`), **8 3D PBR raymarching primitives** (`MODE 3D` Cook-Torrance GGX, IQ soft shadows, SDF AO, reflections & Fresnel glass refraction), **zero-noise 2D/3D Radiance Cascades GI**, HDR ACES/Reinhard + Bokeh DoF + Bloom, **6 blend modes**, **7 procedural PBR textures + bump**, embedded DejaVu fonts, XML-safe SVG & GIF timelapse, and **4 aligned channels (`RGB + Depth + Normals + Masks`)**.
 3. **Pure-Rust 2DGS + `img2graph` + Non-Destructive Editor** — tile-based `16×16` **2D Gaussian Splatting** rasterizer & differentiable Adam optimizer (`fit_image_to_2dgs` / `render_2dgs` / `composite_2dgs_atom` / `.recolor_oklch`), Lab+XY region segmentation (no SAM/DINO), `SSIM / PSNR / Delta-E` verification, selective OKLCH recolor (`source_color` + `tolerance`), `relight`, `replace_bg`, bokeh, harmonic inpaint, warp, and overlays.
 4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `occluded_by` identification, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
 5. **9 Built-In Expert Packs (`.gpack`)** — lightweight (<500 KB), training-free domain packs with stackable weights, injection-safe macros, Style DNA (`marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`), plus `create-expert` from images or SVGs.
 6. **Qdrant Visual Graph-RAG & `VisualAtomStore`** — Named Vectors (`semantic` + `structural`), curated verified `gax_3d`, `gax_2d`, and `gs2d` reusable atoms, automatic cascade **`qdrant-server` (SSRF-guarded) → `qdrant-embedded` → `stateless`**, anti-poisoning gate (`verified=True` only), and hybrid vector + token search.
 7. **Universal LLM Adapter, OpenAI Drop-In API, 12-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, and `/v1/graph/select_regions`; **12 MCP tools** (adding `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d`, and `compose_2dgs`).
-8. **All 3 Next-Gen Pillars (`v1.1.0 – v1.2.0`)** — (1) Optional `HybridDirectorPipeline` (`RGB + Depth + Normals + Masks` → 1–4 step refiner via `comfyui`/`a1111`/`openai-compatible`/`custom` → crisp text re-stamp) + zero-SAM `select_regions_semantic`; (2) Qdrant 2DGS Scene Composer (`register_2dgs_image` + `compose_2dgs_scene` with shadows, OKLCH recolor, lighting); (3) Pure-Rust `.obj`/`.glb` AABB BVH PBR Mesh Raytracer + albedo texture + panoramic HDRI (`~73 ms` for `6,144` triangles at `640×640`, `0 VRAM`).
+8. **All 3 Next-Gen Pillars + Configurable Speed/Quality (`v1.1.0 – v1.3.0`)** — (1) Optional `HybridDirectorPipeline` (`RGB + Depth + Normals + Masks` → 1–4 step refiner via `comfyui`/`a1111`/`openai-compatible`/`custom` → crisp text re-stamp) + zero-SAM `select_regions_semantic`; (2) Qdrant 2DGS Scene Composer (`register_2dgs_image` + `compose_2dgs_scene` with shadows, OKLCH recolor, lighting); (3) Pure-Rust `.obj`/`.glb` AABB BVH PBR Mesh Raytracer + albedo texture + panoramic HDRI + FNV-1a BVH cache (`32.99 ms` `ultra_fast` / `60.86 ms` `studio_max` for `6,144` tris at `640×640`, `0 VRAM`); (4) Unified `GraphAxisConfig` presets (`ultra_fast`/`balanced`/`studio_max`/`custom`), `META quality=...`, `GRAPHAXIS_QUALITY`, bounded LRU `RenderResult` cache (`~1 ms` hit), and `GET /v1/config`.
 
 ---
 
@@ -175,7 +195,7 @@ Starting with `v0.2.4`, GitHub Releases ship prebuilt `cp310-abi3` wheels (compa
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.2.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)

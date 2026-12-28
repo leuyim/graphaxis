@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import math
 import os
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Optional
@@ -13,6 +16,7 @@ from typing import Iterator, Optional
 import numpy as np
 from PIL import Image
 
+from ..config import GraphAxisConfig, normalize_quality
 from ..ir.healer import heal_scene
 from ..ir.schema import MAX_DIM, MIN_DIM, SceneGraph
 from ..understand.contracts import AuditReport, NodeAudit
@@ -153,17 +157,60 @@ def validate_device_name(device: str) -> str:
 class GraphAxisEngine:
     def __init__(
         self,
-        device: str = "auto",
+        device: Optional[str] = None,
         render_device: Optional[str] = None,
         aux_ml_device: Optional[str] = None,
         gpu_index: Optional[int] = None,
         threads: Optional[int] = None,
+        config: Optional[GraphAxisConfig] = None,
+        cache_max_entries: Optional[int] = None,
     ) -> None:
-        self.device = device
-        self.render_device = render_device or device
-        self.aux_ml_device = aux_ml_device or ("npu" if device == "npu" else "auto")
+        cfg = config or GraphAxisConfig.from_env()
+        self.config = cfg
+        resolved_dev = device if device is not None else cfg.device
+        self.device = resolved_dev
+        self.render_device = render_device or resolved_dev
+        self.aux_ml_device = aux_ml_device or ("npu" if resolved_dev == "npu" else "auto")
         self.gpu_index = gpu_index
-        self.threads = threads
+        self.threads = threads if threads is not None else cfg.threads
+        self.cache_max_entries = max(
+            0,
+            min(256, int(cache_max_entries if cache_max_entries is not None else cfg.cache_max_entries)),
+        )
+        self._cache_lock = threading.Lock()
+        self._render_cache: OrderedDict[str, RenderResult] = OrderedDict()
+        self._cache_hits = 0
+        self._cache_misses = 0
+
+    def clear_cache(self) -> None:
+        with self._cache_lock:
+            self._render_cache.clear()
+            self._cache_hits = 0
+            self._cache_misses = 0
+
+    def cache_stats(self) -> dict[str, int]:
+        with self._cache_lock:
+            return {
+                "entries": len(self._render_cache),
+                "max_entries": self.cache_max_entries,
+                "hits": self._cache_hits,
+                "misses": self._cache_misses,
+            }
+
+    @staticmethod
+    def _clone_result(res: RenderResult) -> RenderResult:
+        return RenderResult(
+            width=res.width,
+            height=res.height,
+            rgba=res.rgba.copy(),
+            depth=res.depth.copy(),
+            normals=res.normals.copy(),
+            masks=res.masks.copy(),
+            scene=res.scene.model_copy(deep=True),
+            audit=res.audit.model_copy(deep=True),
+            svg=res.svg,
+            warnings=list(res.warnings),
+        )
 
     def _resolve_aux_label(self) -> str:
         hw = probe_devices()
@@ -184,15 +231,36 @@ class GraphAxisEngine:
         width: Optional[int] = None,
         height: Optional[int] = None,
         device: Optional[str] = None,
+        quality: Optional[str] = None,
         include_svg: bool = False,
         force_numpy: bool = False,
     ) -> RenderResult:
         scene, heal_warnings = heal_scene(scene_or_raw)
+        if quality is not None:
+            scene.meta.quality = normalize_quality(quality, fallback=self.config.effective_render_quality())
+        elif not scene.meta.quality or scene.meta.quality == "balanced":
+            scene.meta.quality = self.config.effective_render_quality()
         w = int(width if width is not None else scene.meta.width)
         h = int(height if height is not None else scene.meta.height)
         if not (MIN_DIM <= w <= MAX_DIM and MIN_DIM <= h <= MAX_DIM):
             raise ValueError(f"Render dimensions {w}x{h} out of bounds [{MIN_DIM}, {MAX_DIM}].")
         req_dev = validate_device_name(device or self.render_device)
+
+        cache_key: Optional[str] = None
+        if self.cache_max_entries > 0:
+            key_blob = (
+                f"{w}x{h}|{req_dev}|np={int(force_numpy)}|svg={int(include_svg)}|"
+                f"th={self.threads}|gi={self.gpu_index}|{scene.to_native_json()}"
+            )
+            cache_key = hashlib.blake2b(key_blob.encode("utf-8"), digest_size=16).hexdigest()
+            with self._cache_lock:
+                cached = self._render_cache.get(cache_key)
+                if cached is not None:
+                    self._render_cache.move_to_end(cache_key)
+                    self._cache_hits += 1
+                    return self._clone_result(cached)
+                self._cache_misses += 1
+
         warnings = list(heal_warnings)
         if not scene.nodes:
             warnings.append("Scene has no nodes; rendered background only.")
@@ -299,7 +367,7 @@ class GraphAxisEngine:
         )
 
         svg_str = export_svg(scene, w, h) if include_svg else None
-        return RenderResult(
+        result = RenderResult(
             width=w,
             height=h,
             rgba=rgba,
@@ -311,6 +379,13 @@ class GraphAxisEngine:
             svg=svg_str,
             warnings=warnings,
         )
+        if cache_key is not None and self.cache_max_entries > 0:
+            with self._cache_lock:
+                self._render_cache[cache_key] = self._clone_result(result)
+                self._render_cache.move_to_end(cache_key)
+                while len(self._render_cache) > self.cache_max_entries:
+                    self._render_cache.popitem(last=False)
+        return result
 
     def render_stream(
         self,

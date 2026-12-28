@@ -325,7 +325,12 @@ pub fn render_cpu(
     }
 
     if use_gi {
-        radiance::apply_radiance_cascades_2d(&mut hdr_rgb, &em_map, &occ_map, w, h, scene.meta.gi);
+        let max_grid = match scene.meta.quality.trim().to_ascii_lowercase().as_str() {
+            "ultra_fast" | "fast" | "draft" => 96,
+            "studio_max" | "max" | "cinema" | "studio" => 192,
+            _ => 144,
+        };
+        radiance::apply_radiance_cascades_2d_cfg(&mut hdr_rgb, &em_map, &occ_map, w, h, scene.meta.gi, max_grid);
     }
     if use_cinema {
         postfx::apply_cinema_postfx(&mut hdr_rgb, &depth, w, h, &scene.meta);
