@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene
@@ -34,8 +34,21 @@ from .understand import (
 from .plugins import (
     DirectorRefineResult,
     HybridDirectorPipeline,
+    LoraAdapter,
     RefinerConfig,
     UniversalPhotoRefiner,
+)
+from .reality import (
+    ARCOS_QUERETARO_GAX,
+    CascadePath,
+    CascadeStepTrace,
+    ParametricMesh3DPlugin,
+    PhotoCascadeResult,
+    PhotoRealismCascade,
+    RealityModule,
+    RealityModuleRegistry,
+    build_arcos_queretaro_module,
+    generate_arcos_queretaro_glb,
 )
 from .memory import (
     GraphMemoryStore,
@@ -107,10 +120,21 @@ __all__ = [
     "summarize_for_llm",
     "SemanticSelection",
     "select_regions_semantic",
+    "LoraAdapter",
     "RefinerConfig",
     "UniversalPhotoRefiner",
     "DirectorRefineResult",
     "HybridDirectorPipeline",
+    "CascadePath",
+    "CascadeStepTrace",
+    "ParametricMesh3DPlugin",
+    "PhotoCascadeResult",
+    "PhotoRealismCascade",
+    "RealityModule",
+    "RealityModuleRegistry",
+    "ARCOS_QUERETARO_GAX",
+    "generate_arcos_queretaro_glb",
+    "build_arcos_queretaro_module",
     "DualVerifier",
     "RefinementSession",
     "GraphMemoryStore",

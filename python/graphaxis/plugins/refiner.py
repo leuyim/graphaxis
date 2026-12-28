@@ -19,7 +19,7 @@ from typing import Any, Callable, Literal, Optional
 import httpx
 import numpy as np
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..engine.router import GraphAxisEngine, RenderResult
 from ..engine.text_overlay import composite_text_nodes
@@ -107,6 +107,56 @@ def _substitute_placeholders(obj: Any, mapping: dict[str, Any]) -> Any:
     return obj
 
 
+class LoraAdapter(BaseModel):
+    """Declarative LoRA adapter descriptor for FLUX / SDXL / ComfyUI / A1111 refiners."""
+
+    name: str = Field(min_length=1, max_length=128)
+    weight: float = Field(default=0.75, ge=-2.0, le=2.0)
+    trigger: str = Field(default="", max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        s = v.strip()
+        if not s:
+            raise ValueError("LoRA name cannot be empty.")
+        if any(bad in s for bad in ("\r", "\n", "\x00", "<", ">", "..", "/", "\\")):
+            raise ValueError("LoRA name contains disallowed characters.")
+        return s
+
+    @field_validator("trigger")
+    @classmethod
+    def _validate_trigger(cls, v: str) -> str:
+        if any(bad in v for bad in ("\r", "\n", "\x00", "<", ">")):
+            raise ValueError("LoRA trigger contains disallowed characters.")
+        return v.strip()
+
+
+def _apply_lora_prompt(
+    prompt: str,
+    loras: list[LoraAdapter],
+    *,
+    include_a1111_tags: bool,
+) -> str:
+    """Append deduplicated LoRA trigger phrases and optional A1111 `<lora:name:weight>` tags."""
+    out = (prompt or "").strip()
+    low = out.lower()
+    extras: list[str] = []
+    for lora in loras:
+        trig = lora.trigger.strip()
+        if trig and trig.lower() not in low:
+            extras.append(trig)
+            low += f" {trig.lower()}"
+        if include_a1111_tags:
+            tag = f"<lora:{lora.name}:{lora.weight:.2f}>"
+            if tag.lower() not in low:
+                extras.append(tag)
+                low += f" {tag.lower()}"
+    if not extras:
+        return out
+    return f"{out}, {', '.join(extras)}" if out else ", ".join(extras)
+
+
 class RefinerConfig(BaseModel):
     """Configuration for optional lightweight distilled micro-texture refiners."""
 
@@ -122,6 +172,7 @@ class RefinerConfig(BaseModel):
     use_normals_guide: bool = True
     seed: Optional[int] = 42
     comfy_workflow: Optional[dict[str, Any]] = None
+    loras: list[LoraAdapter] = Field(default_factory=list, max_length=8)
 
 
 class UniversalPhotoRefiner(PhotoRefinerPlugin):
@@ -173,8 +224,9 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
         if prov == "custom":
             if self.custom_fn is None:
                 raise ValueError("Refiner provider 'custom' requires 'custom_fn'.")
+            enriched = _apply_lora_prompt(prompt, self.config.loras, include_a1111_tags=False)
             out = self.custom_fn(
-                prompt=prompt,
+                prompt=enriched,
                 rgba=base,
                 depth=depth,
                 normals=normals,
@@ -209,9 +261,10 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
         strength: float,
     ) -> np.ndarray:
         w, h = rgba.shape[1], rgba.shape[0]
+        full_prompt = _apply_lora_prompt(prompt, self.config.loras, include_a1111_tags=True)
         payload: dict[str, Any] = {
             "init_images": [_rgba_to_b64(rgba, mode="RGBA")],
-            "prompt": prompt,
+            "prompt": full_prompt,
             "denoising_strength": strength,
             "steps": self.config.steps,
             "cfg_scale": self.config.cfg_scale,
@@ -272,8 +325,9 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
         if edit_mask is not None:
             m_u8 = (np.asarray(edit_mask, dtype=bool).astype(np.uint8) * 255)
             files["mask"] = ("mask.png", _rgba_to_png_bytes(m_u8, mode="L"), "image/png")
+        full_prompt = _apply_lora_prompt(prompt, self.config.loras, include_a1111_tags=False)
         form_data: dict[str, Any] = {
-            "prompt": prompt,
+            "prompt": full_prompt,
             "n": "1",
             "size": f"{w}x{h}",
             "response_format": "b64_json",
@@ -282,6 +336,8 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
         }
         if self.config.model:
             form_data["model"] = self.config.model
+        if self.config.loras:
+            form_data["loras"] = json.dumps([la.model_dump() for la in self.config.loras])
 
         with httpx.Client(timeout=self.config.timeout_s, follow_redirects=False) as client:
             resp = client.post(endpoint, data=form_data, files=files, headers=self._headers())
@@ -321,9 +377,11 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
             norm_name = _upload("graphaxis_normals.png", _rgba_to_png_bytes(normals, mode="RGB")) if self.config.use_normals_guide else ""
 
             seed_val = int(self.config.seed if self.config.seed is not None else 42)
+            full_prompt = _apply_lora_prompt(prompt, self.config.loras, include_a1111_tags=False)
             if self.config.comfy_workflow:
+                first_lora = self.config.loras[0] if self.config.loras else None
                 mapping = {
-                    "{{prompt}}": prompt,
+                    "{{prompt}}": full_prompt,
                     "{{init_image}}": init_name,
                     "{{depth_image}}": depth_name,
                     "{{normals_image}}": norm_name,
@@ -331,6 +389,9 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
                     "{{steps}}": int(self.config.steps),
                     "{{cfg}}": float(self.config.cfg_scale),
                     "{{seed}}": seed_val,
+                    "{{LORAS_JSON}}": json.dumps([la.model_dump() for la in self.config.loras]),
+                    "{{LORA_NAME}}": first_lora.name if first_lora else "",
+                    "{{LORA_WEIGHT}}": round(first_lora.weight, 3) if first_lora else 0.0,
                 }
                 workflow = _substitute_placeholders(self.config.comfy_workflow, mapping)
             else:
@@ -339,7 +400,7 @@ class UniversalPhotoRefiner(PhotoRefinerPlugin):
                     "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
                     "2": {"class_type": "LoadImage", "inputs": {"image": init_name}},
                     "3": {"class_type": "VAEEncode", "inputs": {"pixels": ["2", 0], "vae": ["1", 2]}},
-                    "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["1", 1]}},
+                    "4": {"class_type": "CLIPTextEncode", "inputs": {"text": full_prompt, "clip": ["1", 1]}},
                     "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, watermark, distorted text", "clip": ["1", 1]}},
                     "6": {
                         "class_type": "KSampler",

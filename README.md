@@ -109,6 +109,44 @@ mesh_res = render_mesh_bytes(glb, "glb", width=640, height=640, camera=MeshCamer
 
 ---
 
+## Modular Photo-Realism Cascade (`D → C → B → A`) & Reality Modules (`v1.4.0`)
+
+GraphAxis stays **100% deterministic and `0 MB VRAM` in its core**, while letting you plug in **any** FLUX / SD-Turbo / Klein / ComfyUI / A1111 / OpenAI-compatible micro-refiner, **LoRA adapters**, **Qdrant 2DGS atoms**, or **parametric `.glb`/`.obj` meshes** through one automatic fallback cascade ([REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md)):
+
+- **Path D** — Parametric 3D BVH PBR (`RGB + Depth + Normals + Masks`) → optional 1–4 step refiner + LoRA → crisp text re-stamp.
+- **Path C** — Qdrant `VisualAtomStore` verified 2DGS composition (`0 VRAM`).
+- **Path B** — `.gax` Director → optional micro-refiner + LoRA → crisp text re-stamp.
+- **Path A** — Guaranteed `0 VRAM` pure-Rust fallback (reusing Stage-D geometry buffers in `0 ms` if a refiner fails), enhanced with wrap-diffuse **Subsurface Scattering (SSS)**, world-space **stone/grain micro-detail**, and **`golden_hour` / `blue_hour`** skies.
+
+#### First Official Landmark Module: `arcos_queretaro` (Los Arcos de Querétaro, Mexico — `0 MB VRAM`)
+<p align="center"><img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro rendered by GraphAxis v1.4.0" width="540"></p>
+
+*Procedural glTF 2.0 `.glb` (`185.4 KiB`) rendered at `800×520` on CPU (`0 MB VRAM`): **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)**.*
+
+```python
+from graphaxis import LoraAdapter, PhotoRealismCascade, RefinerConfig, UniversalPhotoRefiner
+
+# 1. Zero-VRAM standalone mode (automatically falls back to Path A pure-Rust BVH PBR)
+cascade = PhotoRealismCascade()
+res_a = cascade.render(module_id="arcos_queretaro", preset="golden_hour", width=800, height=520)
+
+# 2. Plug in FLUX / SD-Turbo / ComfyUI + LoRA (uses Path D, falls back cleanly to C -> B -> A on error)
+refiner = UniversalPhotoRefiner(
+    RefinerConfig(
+        provider="a1111",
+        base_url="http://127.0.0.1:7860",
+        steps=4,
+        strength=0.40,
+        loras=[LoraAdapter(name="arcos_queretaro_cantera_v1", weight=0.78, trigger="pink cantera stone")],
+    )
+)
+res_d = PhotoRealismCascade(refiner=refiner).render(module_id="arcos_queretaro", preset="golden_hour")
+```
+
+Want to contribute the **Eiffel Tower**, **Chichén Itzá**, or custom product/portrait modules? See [spec/REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md).
+
+---
+
 ## Measured Benchmarks
 
 Measured on **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + 24-thread CPU (`01_cyber_sunset`, `v0.2.3`, steady-state cached pipeline including all 4 output channels `RGB + Depth + Normals + Masks`):
@@ -170,20 +208,20 @@ Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (
 | **Non-destructive local edits** *(OKLCH recolor, bokeh, harmonic fill, warp, overlays)* | **Winner** — ~30–50 ms, untouched pixels **100% bit-identical** | 15s–minutes, risks altering untouched areas |
 | **Surgical edits** *(move/recolor node by ID)* | **Winner** — `PATCH` in **< 7 ms** | Full re-diffusion |
 | **Deterministic spatial understanding** *(above/below/inside/occlusion/symmetry)* | **Winner** — exact math, zero hallucinations | Requires heavy VLM |
-| **Photorealistic human/DSLR synthesis from scratch** | Out of core scope — use optional `PhotoRefinerPlugin` / `Parametric3DPlugin` fed by core `Depth + Normals + Masks` | **Winner** |
+| **Photorealistic human/DSLR synthesis from scratch** | **Modular `D → C → B → A` Cascade ([spec](spec/REALITY_MODULE_v1.md))** — attach a 2–4 step FLUX/SD-Turbo refiner + LoRA + `RealityModule` guided by exact `Depth + Normals + Masks` (falls back cleanly to `0 VRAM` Path A when offline) | **Winner standalone** (at higher VRAM & weaker pose/text control) |
 | **Memory footprint** | **~50 MB RAM**, 0 GB diffusion VRAM | 12–24 GB VRAM |
 
 ---
 
 ## 7 Unified Pillars
 
-1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`120` pytest + `8` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
+1. **Cartesian IR (`.gax`) + Relative Layout + Auto-Healer** — centered `[-1, 1]` + `z`, `Mat3x3` nesting, lossless `.gax` round-trip, polar helpers, OKLCH/hex palette, `below`/`center_in`/`mirror_x`, differential `PATCH`, Markdown-fence stripping, and **15-cycle stability hardening + 5-cycle OWASP Top 10** (`127` pytest + `9` Rust unit tests passing, `0 eval`, `0` unsafe sinks).
 2. **Dual `graph2img` Renderer (`rust-wgpu` / `rust-cpu` / `python-numpy`)** — **16 2D primitives** (including `sdf_ring`, `sdf_arc`, `diffusion_curve`), **8 3D PBR raymarching primitives** (`MODE 3D` Cook-Torrance GGX, IQ soft shadows, SDF AO, reflections & Fresnel glass refraction), **zero-noise 2D/3D Radiance Cascades GI**, HDR ACES/Reinhard + Bokeh DoF + Bloom, **6 blend modes**, **7 procedural PBR textures + bump**, embedded DejaVu fonts, XML-safe SVG & GIF timelapse, and **4 aligned channels (`RGB + Depth + Normals + Masks`)**.
 3. **Pure-Rust 2DGS + `img2graph` + Non-Destructive Editor** — tile-based `16×16` **2D Gaussian Splatting** rasterizer & differentiable Adam optimizer (`fit_image_to_2dgs` / `render_2dgs` / `composite_2dgs_atom` / `.recolor_oklch`), Lab+XY region segmentation (no SAM/DINO), `SSIM / PSNR / Delta-E` verification, selective OKLCH recolor (`source_color` + `tolerance`), `relight`, `replace_bg`, bokeh, harmonic inpaint, warp, and overlays.
 4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `occluded_by` identification, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
 5. **9 Built-In Expert Packs (`.gpack`)** — lightweight (<500 KB), training-free domain packs with stackable weights, injection-safe macros, Style DNA (`marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`), plus `create-expert` from images or SVGs.
 6. **Qdrant Visual Graph-RAG & `VisualAtomStore`** — Named Vectors (`semantic` + `structural`), curated verified `gax_3d`, `gax_2d`, and `gs2d` reusable atoms, automatic cascade **`qdrant-server` (SSRF-guarded) → `qdrant-embedded` → `stateless`**, anti-poisoning gate (`verified=True` only), and hybrid vector + token search.
-7. **Universal LLM Adapter, OpenAI Drop-In API, 12-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, and `/v1/graph/select_regions`; **12 MCP tools** (adding `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d`, and `compose_2dgs`).
+7. **Universal LLM Adapter, OpenAI Drop-In API, 13-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, `/v1/graph/select_regions`, `/v1/reality/modules`, and `/v1/reality/render`; **13 MCP tools** (adding `render_reality_module`).
 8. **All 3 Next-Gen Pillars + Configurable Speed/Quality (`v1.1.0 – v1.3.0`)** — (1) Optional `HybridDirectorPipeline` (`RGB + Depth + Normals + Masks` → 1–4 step refiner via `comfyui`/`a1111`/`openai-compatible`/`custom` → crisp text re-stamp) + zero-SAM `select_regions_semantic`; (2) Qdrant 2DGS Scene Composer (`register_2dgs_image` + `compose_2dgs_scene` with shadows, OKLCH recolor, lighting); (3) Pure-Rust `.obj`/`.glb` AABB BVH PBR Mesh Raytracer + albedo texture + panoramic HDRI + FNV-1a BVH cache (`32.99 ms` `ultra_fast` / `60.86 ms` `studio_max` for `6,144` tris at `640×640`, `0 VRAM`); (4) Unified `GraphAxisConfig` presets (`ultra_fast`/`balanced`/`studio_max`/`custom`), `META quality=...`, `GRAPHAXIS_QUALITY`, bounded LRU `RenderResult` cache (`~1 ms` hit), and `GET /v1/config`.
 
 ---
@@ -195,7 +233,7 @@ Starting with `v0.2.4`, GitHub Releases ship prebuilt `cp310-abi3` wheels (compa
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)

@@ -229,6 +229,10 @@ pub struct MeshMatCfg {
     pub reflections: bool,
     #[serde(default = "default_mesh_quality")]
     pub quality: String,
+    #[serde(default)]
+    pub sss: f32,
+    #[serde(default)]
+    pub surface_detail: f32,
 }
 
 fn default_base_color() -> [f32; 3] { [0.92, 0.78, 0.42] }
@@ -256,6 +260,8 @@ impl Default for MeshMatCfg {
             shadow_samples: None,
             reflections: true,
             quality: default_mesh_quality(),
+            sss: 0.0,
+            surface_detail: 0.0,
         }
     }
 }
@@ -889,6 +895,37 @@ fn sample_env(rd: V3, sky: &str, hdri: Option<(&[u8], u32, u32)>) -> V3 {
         }
     }
     let t = (rd.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    if sky == "golden_hour" {
+        let elev = rd.y.clamp(0.0, 1.0);
+        let horizon = V3::new(0.98, 0.58, 0.30);
+        let mid_sky = V3::new(0.56, 0.58, 0.72);
+        let zenith = V3::new(0.14, 0.28, 0.54);
+        let mut col = if elev < 0.35 {
+            let k = (elev / 0.35).powf(0.75);
+            horizon.mul(1.0 - k).add(mid_sky.mul(k))
+        } else {
+            let k = ((elev - 0.35) / 0.65).clamp(0.0, 1.0);
+            mid_sky.mul(1.0 - k).add(zenith.mul(k))
+        };
+        let sun_dir = V3::new(0.68, 0.28, -0.68).norm();
+        let sd = rd.dot(sun_dir).max(0.0);
+        col = col.add(V3::new(1.0, 0.72, 0.38).mul(sd.powf(8.0) * 0.65));
+        col = col.add(V3::new(1.0, 0.94, 0.78).mul(sd.powf(96.0) * 2.8));
+        // Subtle warm atmospheric haze near the horizon band
+        let haze = (1.0 - elev * 2.4).clamp(0.0, 1.0).powi(2);
+        col = col.add(V3::new(0.45, 0.24, 0.12).mul(haze * 0.35));
+        return col;
+    }
+    if sky == "blue_hour" {
+        let elev = rd.y.clamp(0.0, 1.0);
+        let horizon = V3::new(0.32, 0.30, 0.50);
+        let zenith = V3::new(0.04, 0.08, 0.22);
+        let mut col = horizon.mul(1.0 - elev.powf(0.65)).add(zenith.mul(elev.powf(0.65)));
+        let glow_dir = V3::new(-0.62, 0.12, -0.78).norm();
+        let gd = rd.dot(glow_dir).max(0.0);
+        col = col.add(V3::new(0.95, 0.52, 0.32).mul(gd.powf(6.0) * 0.42));
+        return col;
+    }
     let mut col = match sky {
         "white_studio" => V3::new(0.88, 0.90, 0.94).mul(1.0 - t).add(V3::new(0.98, 0.99, 1.0).mul(t)),
         "sunset" => V3::new(0.95, 0.42, 0.22).mul(1.0 - t).add(V3::new(0.14, 0.18, 0.42).mul(t)),
@@ -959,6 +996,8 @@ pub fn render_mesh3d(
     let roughness = cached.glb_roughness.unwrap_or(mat.roughness).clamp(0.05, 1.0);
     let sky = mat.sky.trim().to_ascii_lowercase();
     let floor_pat = mat.floor_pattern.trim().to_ascii_lowercase();
+    let sss_amt = if mat.sss.is_finite() { mat.sss.clamp(0.0, 1.0) } else { 0.0 };
+    let detail_amt = if mat.surface_detail.is_finite() { mat.surface_detail.clamp(0.0, 1.0) } else { 0.0 };
     let default_shadows = match mat.quality.trim().to_ascii_lowercase().as_str() {
         "ultra_fast" | "fast" | "draft" => 1usize,
         "studio_max" | "max" | "cinema" | "studio" => 4usize,
@@ -988,8 +1027,31 @@ pub fn render_mesh3d(
             V3::new(base_c[0], base_c[1], base_c[2])
         };
         alb = V3::new(alb.x.clamp(0.0, 1.0), alb.y.clamp(0.0, 1.0), alb.z.clamp(0.0, 1.0));
+        let mut eff_n = n;
+        let mut eff_rough = roughness;
+        if detail_amt > 0.001 {
+            // Deterministic world-space 3D stone/grain micro-detail (0 textures, 0 VRAM)
+            let p1 = (hp.x * 19.0 + (hp.z * 7.3).sin() * 0.8).sin()
+                * (hp.y * 23.0 + (hp.x * 5.1).cos() * 0.6).cos();
+            let p2 = (hp.z * 31.0 + hp.x * 13.0).sin() * (hp.y * 37.0).sin();
+            let mortar_y = (hp.y * 14.0).rem_euclid(1.0);
+            let mortar_x = ((hp.x + hp.z) * 8.0).rem_euclid(1.0);
+            let seam = if mortar_y < 0.06 || mortar_x < 0.04 { -0.22 } else { 0.0 };
+            let delta = (p1 * 0.55 + p2 * 0.35 + seam).clamp(-1.0, 1.0);
+            let mul = (1.0 + delta * 0.14 * detail_amt).clamp(0.72, 1.24);
+            alb = V3::new(
+                (alb.x * mul).clamp(0.0, 1.0),
+                (alb.y * mul).clamp(0.0, 1.0),
+                (alb.z * mul).clamp(0.0, 1.0),
+            );
+            eff_rough = (roughness - delta * 0.08 * detail_amt).clamp(0.05, 1.0);
+            let bx = (hp.x * 29.0 + hp.y * 11.0).cos() * 0.09 * detail_amt;
+            let by = (hp.y * 31.0 + seam * 6.0).sin() * 0.09 * detail_amt;
+            let bz = (hp.z * 27.0 + hp.x * 9.0).sin() * 0.09 * detail_amt;
+            eff_n = eff_n.add(V3::new(bx, by, bz)).norm();
+        }
         let v = rd.mul(-1.0);
-        let ndv = n.dot(v).max(0.0);
+        let ndv = eff_n.dot(v).max(0.0);
         let f0 = 0.04 * (1.0 - metallic) + 0.96 * metallic;
         let fresnel = f0 + (1.0 - f0) * (1.0 - ndv).clamp(0.0, 1.0).powi(5);
 
@@ -1009,10 +1071,10 @@ pub fn render_mesh3d(
         };
 
         let diff_k = 1.0 - metallic * 0.85;
-        let ndl_key = n.dot(key_dir).max(0.0);
-        let ndl_fill = n.dot(fill_dir).max(0.0);
-        let spec_key = ggx_spec(n, v, key_dir, roughness) * ndl_key * vis;
-        let spec_fill = ggx_spec(n, v, fill_dir, roughness) * ndl_fill * 0.45;
+        let ndl_key = eff_n.dot(key_dir).max(0.0);
+        let ndl_fill = eff_n.dot(fill_dir).max(0.0);
+        let spec_key = ggx_spec(eff_n, v, key_dir, eff_rough) * ndl_key * vis;
+        let spec_fill = ggx_spec(eff_n, v, fill_dir, eff_rough) * ndl_fill * 0.45;
         let spec_tint = V3::new(
             1.0 - metallic + alb.x * metallic,
             1.0 - metallic + alb.y * metallic,
@@ -1022,10 +1084,20 @@ pub fn render_mesh3d(
         let mut col = alb.mul(0.14);
         col = col.add(alb.mul(ndl_key * vis * 1.45 * diff_k));
         col = col.add(alb.mul(ndl_fill * 0.52 * diff_k));
+        if sss_amt > 0.001 {
+            // Wrap-diffuse warm subsurface scattering (skin, marble, porous cantera stone)
+            let wrap = ((eff_n.dot(key_dir) + 0.55) / 1.55).clamp(0.0, 1.0);
+            let sss_scale = sss_amt * 0.42 * diff_k * wrap * (0.45 + 0.55 * vis);
+            col = col.add(V3::new(
+                alb.x * 1.0 * sss_scale,
+                alb.y * 0.72 * sss_scale,
+                alb.z * 0.52 * sss_scale,
+            ));
+        }
         col = col.add(V3::new(spec_tint.x * (spec_key * 1.3 + spec_fill), spec_tint.y * (spec_key * 1.25 + spec_fill), spec_tint.z * (spec_key * 1.15 + spec_fill)));
 
         if allow_refl {
-            let refl_rd = rd.reflect(n).norm();
+            let refl_rd = rd.reflect(eff_n).norm();
             let r_ro = hp.add(n.mul(0.004));
             let env_c = if let Some((rt, ru, rv, rti)) = intersect_bvh(r_ro, refl_rd, tris, indices, bvh_nodes, 12.0) {
                 let rtr = &tris[rti];
@@ -1037,7 +1109,7 @@ pub fn render_mesh3d(
             } else {
                 sample_env(refl_rd, &sky, hdri_tex)
             };
-            let refl_amt = (fresnel * (1.0 - roughness * 0.65)).clamp(0.0, 0.92);
+            let refl_amt = (fresnel * (1.0 - eff_rough * 0.65)).clamp(0.0, 0.92);
             col = col.add(V3::new(env_c.x * spec_tint.x * refl_amt, env_c.y * spec_tint.y * refl_amt, env_c.z * spec_tint.z * refl_amt));
         }
         col
@@ -1283,6 +1355,40 @@ f 2 5 4 3\n";
         .expect("fast mesh render ok");
         assert_eq!(out_fast.rgba.len(), 64 * 64 * 4);
         assert!(out_fast.masks.iter().any(|&m| m == 1));
+    }
+
+    #[test]
+    fn test_mesh3d_sss_surface_detail_and_golden_hour() {
+        let obj = "\
+v 0 1 0\n\
+v -1 0 1\n\
+v 1 0 1\n\
+v 1 0 -1\n\
+v -1 0 -1\n\
+f 1 2 3\n\
+f 1 3 4\n\
+f 1 4 5\n\
+f 1 5 2\n\
+f 2 5 4 3\n";
+        let base_mat = MeshMatCfg::default();
+        let out_base = render_mesh3d(obj.as_bytes(), "obj", 64, 64, &MeshCameraCfg::default(), &base_mat, None, None)
+            .expect("base render ok");
+
+        let mut gh_mat = MeshMatCfg::default();
+        gh_mat.sky = "golden_hour".to_string();
+        gh_mat.sss = 0.35;
+        gh_mat.surface_detail = 0.6;
+        let out_gh = render_mesh3d(obj.as_bytes(), "obj", 64, 64, &MeshCameraCfg::default(), &gh_mat, None, None)
+            .expect("golden_hour render ok");
+        assert!(out_gh.depth.iter().all(|v| v.is_finite()));
+        assert_ne!(out_base.rgba, out_gh.rgba);
+
+        let mut bh_mat = gh_mat;
+        bh_mat.sky = "blue_hour".to_string();
+        let out_bh = render_mesh3d(obj.as_bytes(), "obj", 64, 64, &MeshCameraCfg::default(), &bh_mat, None, None)
+            .expect("blue_hour render ok");
+        assert!(out_bh.depth.iter().all(|v| v.is_finite()));
+        assert_ne!(out_gh.rgba, out_bh.rgba);
     }
 
     #[test]

@@ -23,7 +23,8 @@ from ..ir import apply_patch, gax_syntax_reference, heal_scene, scene_to_gax
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
 from ..mesh3d import MeshMaterial, generate_torus_knot_glb, render_mesh_bytes
-from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
+from ..plugins import HybridDirectorPipeline, LoraAdapter, RefinerConfig, UniversalPhotoRefiner
+from ..reality import PhotoRealismCascade, RealityModuleRegistry
 from ..splat2d import AtomPlacement, compose_2dgs_scene, fit_image_to_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
@@ -216,6 +217,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["placements"],
         },
     },
+    {
+        "name": "render_reality_module",
+        "description": "List or render modular Reality Modules (e.g. `arcos_queretaro`) using the automatic D -> C -> B -> A photo-realism fallback cascade.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "render"], "default": "render"},
+                "module_id": {"type": "string", "default": "arcos_queretaro"},
+                "preset": {"type": "string", "default": "golden_hour"},
+                "prompt": {"type": "string", "default": ""},
+                "preferred_path": {"type": "string", "enum": ["auto", "D", "C", "B", "A"], "default": "auto"},
+                "quality": {"type": "string", "enum": ["ultra_fast", "balanced", "studio_max"], "default": "balanced"},
+                "width": {"type": "integer", "default": 640},
+                "height": {"type": "integer", "default": 480},
+                "refiner_provider": {"type": "string", "enum": ["none", "comfyui", "a1111", "openai-compatible"], "default": "none"},
+                "refiner_url": {"type": "string", "default": ""},
+                "refiner_model": {"type": "string", "default": ""},
+                "loras": {"type": "array", "items": {"type": "object"}},
+            },
+        },
+    },
 ]
 
 
@@ -272,6 +294,7 @@ class GraphAxisMCPServer:
         self.store = GraphMemoryStore(path=memory_path, url=qdrant_url)
         self.atom_store = VisualAtomStore(path=memory_path, url=qdrant_url)
         self.registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
+        self.reality_registry = RealityModuleRegistry()
 
     def close(self) -> None:
         for obj in (self.store, self.atom_store):
@@ -664,6 +687,82 @@ class GraphAxisMCPServer:
                         ),
                     },
                     {"type": "image", "data": _png_b64(c_res.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "render_reality_module":
+            action = str(args.get("action", "render")).strip().lower()
+            if action == "list":
+                q = str(args.get("prompt") or "").strip()
+                mods = self.reality_registry.search(q) if q else self.reality_registry.list_modules()
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps({"modules": [m.summary() for m in mods], "count": len(mods)}, indent=2),
+                        }
+                    ],
+                    "isError": False,
+                }
+            mod_id = str(args.get("module_id") or "arcos_queretaro").strip()
+            preset = str(args.get("preset") or "golden_hour").strip()
+            pref = str(args.get("preferred_path") or "auto").strip()
+            if pref not in ("auto", "D", "C", "B", "A"):
+                pref = "auto"
+            q_norm = normalize_quality(args.get("quality"))
+            prov = str(args.get("refiner_provider") or "none").strip().lower()
+            if prov not in ("none", "comfyui", "a1111", "openai-compatible"):
+                raise InvalidParamsError("Invalid 'refiner_provider'.")
+            raw_loras = args.get("loras") if isinstance(args.get("loras"), list) else []
+            lora_objs = [LoraAdapter.model_validate(item) for item in raw_loras[:8]]
+            refiner = None
+            ref_url = str(args.get("refiner_url") or "").strip()
+            if prov != "none" and ref_url:
+                ref_cfg = RefinerConfig(
+                    provider=prov,  # type: ignore[arg-type]
+                    base_url=ref_url,
+                    model=str(args.get("refiner_model") or ""),
+                    loras=lora_objs,
+                )
+                refiner = UniversalPhotoRefiner(ref_cfg)
+            cascade = PhotoRealismCascade(
+                engine=self.engine,
+                config=GraphAxisConfig.from_preset(q_norm, device=self.device),
+                refiner=refiner,
+                atom_store=self.atom_store,
+                registry=self.reality_registry,
+            )
+            c_res_r = cascade.render(
+                str(args.get("prompt") or ""),
+                module_id=mod_id,
+                preset=preset,
+                loras=lora_objs,
+                preferred_path=pref,  # type: ignore[arg-type]
+                width=_safe_int_param(args.get("width"), "width", 640, 16, 2048),
+                height=_safe_int_param(args.get("height"), "height", 480, 16, 2048),
+                quality=q_norm,
+            )
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "module_id": c_res_r.module_id,
+                                "path_used": c_res_r.path_used,
+                                "fallback_chain": [s.model_dump() for s in c_res_r.fallback_chain],
+                                "total_ms": c_res_r.total_ms,
+                                "quality": c_res_r.quality,
+                                "refined_used": c_res_r.refined_used,
+                                "refiner_provider": c_res_r.refiner_provider,
+                                "loras_applied": c_res_r.loras_applied,
+                                "warnings": c_res_r.warnings[:8],
+                            },
+                            indent=2,
+                        ),
+                    },
+                    {"type": "image", "data": _png_b64(c_res_r.rgba), "mimeType": "image/png"},
                 ],
                 "isError": False,
             }

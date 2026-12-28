@@ -101,6 +101,44 @@ with VisualAtomStore() as store:
 
 ---
 
+## Cascada Modular de Fotorrealismo (`D → C → B → A`) y `Reality Modules` (`v1.4.0`)
+
+GraphAxis mantiene el núcleo **100% determinista y `0 MB VRAM`**, permitiendo conectar **cualquier** micro-refinador (FLUX, SD-Turbo, Klein, ComfyUI, A1111, OpenAI-compatible), **adaptadores LoRA**, **átomos 2DGS en Qdrant** o **mallas paramétricas `.glb`/`.obj`** mediante una cascada con fallback automático ([REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md)):
+
+- **Camino D** — 3D paramétrico BVH PBR (`RGB + Depth + Normals + Masks`) → refinador opcional 1–4 pasos + LoRA → re-estampado de texto nítido.
+- **Camino C** — Composición con átomos 2DGS verificados en **Qdrant `VisualAtomStore`** (`0 VRAM`).
+- **Camino B** — Director `.gax` → refinador opcional + LoRA → re-estampado de texto nítido.
+- **Camino A** — Fallback garantizado **`0 VRAM`** en Rust puro (reutiliza los buffers 3D de D en `0 ms` si falla el refinador), ahora con **Subsurface Scattering (SSS)**, **micro-detalle de piedra/grano 3D** y cielos **`golden_hour` / `blue_hour`**.
+
+#### Primer Módulo Oficial: `arcos_queretaro` (Los Arcos de Querétaro, México — `0 MB VRAM`)
+<p align="center"><img src="docs/assets/reality_arcos_queretaro.png" alt="Los Arcos de Querétaro renderizado por GraphAxis v1.4.0" width="540"></p>
+
+*`.glb` procedural (`185.4 KiB`) renderizado en `800×520` CPU (`0 MB VRAM`): **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)**.*
+
+```python
+from graphaxis import LoraAdapter, PhotoRealismCascade, RefinerConfig, UniversalPhotoRefiner
+
+# 1. Modo independiente 0 VRAM (cae automáticamente a Camino A: BVH PBR en Rust puro)
+cascade = PhotoRealismCascade()
+res_a = cascade.render(module_id="arcos_queretaro", preset="golden_hour", width=800, height=520)
+
+# 2. Conectar FLUX / SD-Turbo / ComfyUI + LoRA (Camino D, con fallback automático C -> B -> A)
+refiner = UniversalPhotoRefiner(
+    RefinerConfig(
+        provider="a1111",
+        base_url="http://127.0.0.1:7860",
+        steps=4,
+        strength=0.40,
+        loras=[LoraAdapter(name="arcos_queretaro_cantera_v1", weight=0.78, trigger="pink cantera stone")],
+    )
+)
+res_d = PhotoRealismCascade(refiner=refiner).render(module_id="arcos_queretaro", preset="golden_hour")
+```
+
+Para aportar módulos nuevos como la **Torre Eiffel**, **Chichén Itzá** o productos, revisa [spec/REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md).
+
+---
+
 ## Benchmarks Reales
 
 Medidos en **`AMD Radeon 890M Graphics (RADV GFX1150)`** (Vulkan) + CPU de 24 hilos (`01_cyber_sunset`, `v0.2.3`, pipeline cacheado en estado estable, incluyendo los 4 canales `RGB + Depth + Normals + Masks`):
@@ -161,7 +199,7 @@ Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--p
 | **Edición local no destructiva** *(recolor OKLCH, bokeh, inpaint armónico, warp, overlays)* | **Gana** — ~30–50 ms, píxeles intactos **100% bit-idénticos** | 15s–minutos, riesgo de alterar el resto |
 | **Ediciones quirúrgicas por `node_id`** | **Gana** — `PATCH` en **< 7 ms** | Re-difusión completa |
 | **Comprensión espacial determinista** | **Gana** — matemática exacta sin alucinaciones | Requiere VLM pesado |
-| **Fotorrealismo humano DSLR desde cero** | Fuera del core — conectar `PhotoRefinerPlugin` / `Parametric3DPlugin` usando `Depth + Normals + Masks` | **Gana** |
+| **Fotorrealismo humano/DSLR desde cero** | **Cascada modular `D → C → B → A` ([spec](spec/REALITY_MODULE_v1.md))** — conecta un refinador de 2–4 pasos (FLUX/SD-Turbo) + LoRA + `RealityModule` guiado por `Depth + Normals + Masks` (fallback limpio a Camino A `0 VRAM` si no hay GPU) | **Gana solo** (con más VRAM y menor control de pose/texto) |
 | **Consumo de memoria** | **~50 MB RAM**, 0 GB VRAM de difusión | 12–24 GB VRAM |
 
 ---
@@ -171,7 +209,7 @@ Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--p
 ### Opción A — Ruedas precompiladas (`cp310-abi3`, 5 segundos)
 Desde `v0.2.4`, cada Release incluye wheels precompilados (compatibles con Python **3.10 – 3.14**) para **Linux `x86_64`**, **Linux `aarch64`**, **macOS `arm64`** y **Windows `x64`**:
 ```bash
-pip install graphaxis-1.3.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.4.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces
@@ -203,10 +241,9 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 ## Integraciones y Seguridad (`v1.0.1`)
 
 - **9 Expert Packs integrados (`.gpack`):** `marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`.
-- **12 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d` y `compose_2dgs`; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
-- **Endpoints REST (`FastAPI`):** `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine` y `/v1/graph/select_regions` con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
-- **Los 3 pilares completos + Perfiles Configurables (`v1.1.0 – v1.3.0`):** (1) `HybridDirectorPipeline` (`Director → Refiner opcional 1–4 pasos → Re-Stamp de texto nítido`) + selección semántica sin SAM/GroundingDINO; (2) compositor de escenas 2DGS sobre Qdrant (`register_2dgs_image` + `compose_2dgs_scene` con sombras, recolor OKLCH e iluminación); (3) raytracer BVH PBR `.obj`/`.glb` + texturas albedo + HDRI + caché BVH en Rust puro (`32.99 ms` `ultra_fast` / `60.86 ms` `studio_max` para `6,144` triángulos a `640×640`, `0 VRAM`); (4) `GraphAxisConfig` (`ultra_fast`/`balanced`/`studio_max`/`custom`), `META quality=...`, `GRAPHAXIS_QUALITY`, caché LRU (`~1 ms` hit) y `GET /v1/config`.
-- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **120 pruebas pytest** y **8 unit tests en Rust** (0 warnings).
+- **13 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d`, `compose_2dgs` y **`render_reality_module`**; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
+- **Endpoints REST (`FastAPI`):** `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, `/v1/graph/select_regions`, **`/v1/reality/modules`** y **`/v1/reality/render`** con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
+- **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **127 pruebas pytest** y **9 unit tests en Rust** (0 warnings).
 - **Open WebUI:** *Admin → Settings → Images → OpenAI* apuntando a `http://127.0.0.1:8787/v1` (modelo `graphaxis`).
 - **n8n:** nodo HTTP Request `POST http://127.0.0.1:8787/v1/images/generations` con `{"demo":"02_marketing_poster","size":"864x1080","n":1}`.
 - **Ollama / `llama.cpp` / vLLM / FastAPI:** `graphaxis gen "atardecer sobre montañas" -o sunset.png --provider ollama --model qwen2.5:14b --expert illustration_landscape:1.0`.

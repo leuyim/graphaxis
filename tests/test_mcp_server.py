@@ -44,6 +44,7 @@ def test_mcp_protocol_and_all_tools() -> None:
         "refine_scene",
         "render_mesh3d",
         "compose_2dgs",
+        "render_reality_module",
     } == names
 
     r_ren = srv.handle_request(

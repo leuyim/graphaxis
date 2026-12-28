@@ -52,13 +52,15 @@ class MeshMaterial(BaseModel):
     roughness: float = Field(default=0.22, ge=0.05, le=1.0)
     floor: bool = True
     floor_pattern: Literal["checker", "grid", "solid"] = "grid"
-    sky: Literal["studio", "white_studio", "sunset", "cyber", "night"] = "studio"
+    sky: Literal["studio", "white_studio", "sunset", "cyber", "night", "golden_hour", "blue_hour"] = "studio"
     exposure: float = Field(default=1.05, ge=0.2, le=4.0)
     bloom: float = Field(default=0.16, ge=0.0, le=1.5)
     vignette: float = Field(default=0.16, ge=0.0, le=1.0)
     shadow_samples: Optional[int] = Field(default=None, ge=0, le=4)
     reflections: bool = True
     quality: Literal["ultra_fast", "balanced", "studio_max"] = "balanced"
+    sss: float = Field(default=0.0, ge=0.0, le=1.0)
+    surface_detail: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
 @dataclass

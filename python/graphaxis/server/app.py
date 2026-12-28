@@ -32,7 +32,8 @@ from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
 from ..mesh3d import MeshMaterial, generate_torus_knot_glb, render_mesh_bytes
-from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
+from ..plugins import HybridDirectorPipeline, LoraAdapter, RefinerConfig, UniversalPhotoRefiner
+from ..reality import CascadePath, PhotoRealismCascade, RealityModuleRegistry
 from ..splat2d import AtomPlacement, compose_2dgs_scene, fit_image_to_2dgs, render_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, select_regions_semantic, summarize_for_llm
 
@@ -180,6 +181,29 @@ class RefineRequest(BaseModel):
     fallback_to_math: bool = True
 
 
+class RealityRenderRequest(BaseModel):
+    module_id: Optional[str] = Field(default=None, max_length=128)
+    prompt: str = Field(default="", max_length=4096)
+    preset: str = Field(default="golden_hour", max_length=64)
+    gax: Optional[str] = Field(default=None, max_length=524_288)
+    preferred_path: CascadePath = "auto"
+    allow_fallback: bool = True
+    width: int = Field(default=640, ge=16, le=2048)
+    height: int = Field(default=640, ge=16, le=2048)
+    device: Optional[str] = Field(default=None, max_length=32)
+    quality: Optional[str] = Field(default=None, max_length=24)
+    refiner_provider: str = Field(default="none", max_length=32)
+    refiner_url: str = Field(default="", max_length=512)
+    refiner_model: str = Field(default="", max_length=128)
+    refiner_api_key: Optional[str] = Field(default=None, max_length=512)
+    loras: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
+    qdrant_atom_ids: list[str] = Field(default_factory=list, max_length=8)
+    strength: Optional[float] = Field(default=None, ge=0.05, le=0.95)
+    steps: int = Field(default=4, ge=1, le=20)
+    overlay_title: Optional[str] = Field(default=None, max_length=120)
+    preserve_text: bool = True
+
+
 def create_app(
     *,
     device: str = "auto",
@@ -193,6 +217,7 @@ def create_app(
     store = GraphMemoryStore(path=memory_path, url=qdrant_url)
     atom_store = VisualAtomStore(path=memory_path, url=qdrant_url)
     registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
+    reality_registry = RealityModuleRegistry()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -211,6 +236,7 @@ def create_app(
     app.state.memory_store = store
     app.state.atom_store = atom_store
     app.state.expert_registry = registry
+    app.state.reality_registry = reality_registry
     app.state.default_device = device
 
     def _apply_sec_headers(resp, path: str):
@@ -816,5 +842,74 @@ def create_app(
             }
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"compose_2dgs failed: {sanitize_error_message(exc)}") from exc
+
+    @app.get("/v1/reality/modules")
+    def v1_reality_modules(query: Optional[str] = None):
+        mods = reality_registry.search(query) if query else reality_registry.list_modules()
+        return {"modules": [m.summary() for m in mods], "count": len(mods)}
+
+    @app.post("/v1/reality/render")
+    def v1_reality_render(req: RealityRenderRequest):
+        prov = req.refiner_provider.strip().lower()
+        if prov not in ("none", "comfyui", "a1111", "openai-compatible"):
+            raise HTTPException(status_code=400, detail="refiner_provider must be one of: none, comfyui, a1111, openai-compatible.")
+        try:
+            lora_objs = [LoraAdapter.model_validate(item) for item in req.loras[:8]]
+            cfg_obj = (
+                GraphAxisConfig.from_preset(req.quality, device=req.device or device)
+                if req.quality
+                else GraphAxisConfig.from_env(device=req.device or device)
+            )
+            refiner = None
+            if prov != "none" and req.refiner_url.strip():
+                ref_cfg = RefinerConfig(
+                    provider=prov,  # type: ignore[arg-type]
+                    base_url=req.refiner_url,
+                    model=req.refiner_model,
+                    api_key=req.refiner_api_key,
+                    steps=req.steps,
+                    strength=req.strength if req.strength is not None else cfg_obj.refiner_strength,
+                    loras=lora_objs,
+                )
+                refiner = UniversalPhotoRefiner(ref_cfg)
+            cascade = PhotoRealismCascade(
+                engine=GraphAxisEngine(config=cfg_obj),
+                config=cfg_obj,
+                refiner=refiner,
+                atom_store=atom_store,
+                registry=reality_registry,
+            )
+            res = cascade.render(
+                req.prompt,
+                module_id=req.module_id,
+                preset=req.preset,
+                gax=req.gax,
+                qdrant_atom_ids=req.qdrant_atom_ids or None,
+                loras=lora_objs,
+                preferred_path=req.preferred_path,
+                allow_fallback=req.allow_fallback,
+                width=req.width,
+                height=req.height,
+                quality=req.quality,
+                strength=req.strength,
+                overlay_title=req.overlay_title,
+                preserve_text=req.preserve_text,
+            )
+            return {
+                "rgb_png_b64": _png_b64(res.rgba, "RGBA"),
+                "path_used": res.path_used,
+                "fallback_chain": [s.model_dump() for s in res.fallback_chain],
+                "total_ms": res.total_ms,
+                "quality": res.quality,
+                "module_id": res.module_id,
+                "refined_used": res.refined_used,
+                "refiner_provider": res.refiner_provider,
+                "loras_applied": res.loras_applied,
+                "warnings": res.warnings[:8],
+            }
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=sanitize_error_message(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"reality render failed: {sanitize_error_message(exc)}") from exc
 
     return app
