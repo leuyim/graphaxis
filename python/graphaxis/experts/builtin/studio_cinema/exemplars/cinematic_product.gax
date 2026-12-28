@@ -1,0 +1,13 @@
+META title="Cinematic Studio Product" width=768 height=768 style=cinematic_3d seed=17 ambient=0.30 grain=0.008 vignette=0.18 bloom=0.35 tonemap=aces exposure=1.08 dof=0.22 focus_z=0.52 bloom_threshold=0.70 background=#040b14
+P 0:#0a2238 1:#020810 2:#f8fafc 3:#0ea5e9 4:#f59e0b 5:#1e293b 6:#eaf6ff
+M 0:rough=0.9,metal=0,elev=0,emissive=0,opacity=0.85,bevel=0 1:rough=0.42,metal=0.08,elev=0.35,emissive=0,opacity=1,bevel=0.04,tex=leather,bump=0.45,tex_scale=10 2:rough=0.22,metal=0.85,elev=0.28,emissive=0,opacity=1,bevel=0.03,tex=metal,bump=0.35,tex_scale=12 3:rough=0.18,metal=0.1,elev=0.15,emissive=0.55,opacity=0.9,bevel=0.02 4:rough=0.2,metal=0,elev=0,emissive=0.1,opacity=0.24,bevel=0
+L 0:x=-0.5,y=0.75,z=1.15,color=6,intensity=1.25,radius=2.2,kind=directional 1:x=0.65,y=-0.1,z=0.85,color=3,intensity=0.65,radius=1.8,kind=point
+N bg z=0 type=bg_grad fill=0 fill2=1 angle=-90 mat=0
+N wash1 z=0.15 type=diffusion_curve ax=-0.95 ay=-0.15 bx=0.0 by=0.55 cx=0.95 cy=-0.10 fill=3 fill2=4 blur=0.52 blend=screen mat=0
+N shadow z=0.28 type=sdf_ellipse ty=-0.50 rx=0.48 ry=0.08 fill=#010409 blend=multiply mat=0 softness=0.09
+N body z=0.50 type=sdf_circle ty=0.05 r=0.40 fill=5 fill2=#334155 angle=-65 mat=1 softness=0.008
+N core z=0.52 type=sdf_polygon ty=0.05 fill=2 mat=2 softness=0.005 points=[[0.0,0.16],[0.152,0.049],[0.094,-0.13],[-0.094,-0.13],[-0.152,0.049]]
+N glow_ring z=0.54 type=sdf_ring ty=0.05 r=0.415 thickness=0.02 fill=3 blend=add mat=3 softness=0.004
+N gauge z=0.55 type=sdf_arc ty=0.05 r=0.49 thickness=0.016 start_deg=25 end_deg=155 fill=4 blend=add mat=3 softness=0.004
+N gloss z=0.58 type=sdf_ellipse tx=-0.16 ty=0.28 rot=35 rx=0.16 ry=0.075 fill=#ffffff blend=screen mat=4 softness=0.09
+N title z=0.72 type=text ty=-0.76 fill=6 content="STUDIO CINEMA" size=0.072 bold=true

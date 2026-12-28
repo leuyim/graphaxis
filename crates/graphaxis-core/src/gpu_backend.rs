@@ -3,6 +3,7 @@
 use crate::ir::SceneGraph;
 use crate::layout::ResolvedNode;
 use crate::lighting::{resolve_background, resolve_lights};
+use crate::postfx;
 use crate::RenderOutput;
 use bytemuck::{Pod, Zeroable};
 use serde::{Deserialize, Serialize};
@@ -158,8 +159,8 @@ struct GpuParams {
     bg_r: f32,
     bg_g: f32,
     bg_b: f32,
-    _pad0: f32,
-    _pad1: f32,
+    exposure: f32,
+    tonemap_id: f32,
     _pad2: f32,
 }
 
@@ -177,6 +178,7 @@ struct GpuNode {
     dom: [f32; 4],
     p0: [f32; 4],
     p1: [f32; 4],
+    tex: [f32; 4], // tex_id, bump, tex_scale, blend_mode
 }
 
 #[repr(C)]
@@ -204,6 +206,7 @@ fn kind_to_id(kind: &str) -> u32 {
         "text" => 12,
         "sdf_ring" => 13,
         "sdf_arc" => 14,
+        "diffusion_curve" => 15,
         _ => 12,
     }
 }
@@ -298,6 +301,7 @@ pub fn render_gpu(
             dom: [n.repeat_y, poly_offset, poly_count, 0.0],
             p0: [n.p[0], n.p[1], n.p[2], n.p[3]],
             p1: [n.p[4], n.p[5], n.p[6], n.p[7]],
+            tex: [n.tex_id as f32, n.material.bump, n.material.tex_scale.max(0.5), n.blend_mode as f32],
         });
     }
     if gpu_nodes.is_empty() {
@@ -330,8 +334,12 @@ pub fn render_gpu(
         bg_r: bg[0],
         bg_g: bg[1],
         bg_b: bg[2],
-        _pad0: 0.0,
-        _pad1: 0.0,
+        exposure: scene.meta.exposure.clamp(0.05, 8.0),
+        tonemap_id: match scene.meta.tonemap.trim().to_ascii_lowercase().as_str() {
+            "aces" => 1.0,
+            "reinhard" => 2.0,
+            _ => 0.0,
+        },
         _pad2: 0.0,
     };
 
@@ -453,6 +461,29 @@ pub fn render_gpu(
     }
 
     let depth: Vec<f32> = raw_depth.into_iter().map(f32::from_bits).collect();
+
+    if postfx::needs_cinema_postfx(&scene.meta) && (scene.meta.dof > 0.001 || scene.meta.bloom > 0.01) {
+        let mut hdr_rgb: Vec<[f32; 3]> = Vec::with_capacity(total_px);
+        for i in 0..total_px {
+            let bi = i * 4;
+            hdr_rgb.push([
+                rgba[bi] as f32 / 255.0,
+                rgba[bi + 1] as f32 / 255.0,
+                rgba[bi + 2] as f32 / 255.0,
+            ]);
+        }
+        let mut post_meta = scene.meta.clone();
+        // Exposure and tonemap already applied in shader when bloom/dof are absent
+        post_meta.exposure = 1.0;
+        post_meta.tonemap = "none".to_string();
+        postfx::apply_cinema_postfx(&mut hdr_rgb, &depth, width as usize, height as usize, &post_meta);
+        for (i, px) in hdr_rgb.iter().enumerate() {
+            let bi = i * 4;
+            rgba[bi] = (px[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            rgba[bi + 1] = (px[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            rgba[bi + 2] = (px[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        }
+    }
 
     let mut normals = Vec::with_capacity(total_px * 3);
     for px in raw_normals {

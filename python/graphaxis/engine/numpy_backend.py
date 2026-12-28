@@ -395,6 +395,141 @@ def _eval_sdf_world(
     return (d * scale_est).astype(np.float32)
 
 
+def _blend_rgb(dst: np.ndarray, src: np.ndarray, a: np.ndarray | float, mode: str) -> np.ndarray:
+    alpha = np.clip(a, 0.0, 1.0)
+    if np.ndim(alpha) == 2:
+        alpha = alpha[..., None]
+    d = np.maximum(dst, 0.0)
+    s = np.maximum(src, 0.0)
+    m = (mode or "normal").strip().lower()
+    if m == "multiply":
+        b = d * np.clip(s, 0.0, 1.0)
+    elif m == "screen":
+        b = 1.0 - (1.0 - np.clip(d, 0.0, 1.0)) * (1.0 - np.clip(s, 0.0, 1.0))
+    elif m == "overlay":
+        dc = np.clip(d, 0.0, 1.0)
+        sc = np.clip(s, 0.0, 1.0)
+        b = np.where(dc < 0.5, 2.0 * dc * sc, 1.0 - 2.0 * (1.0 - dc) * (1.0 - sc))
+    elif m in ("add", "linear_dodge"):
+        b = d + s
+    elif m == "soft_light":
+        dc = np.clip(d, 0.0, 1.0)
+        sc = np.clip(s, 0.0, 1.0)
+        b = (1.0 - 2.0 * sc) * dc * dc + 2.0 * sc * dc
+    else:
+        b = s
+    return d + (b - d) * alpha
+
+
+def _eval_procedural_surface(tex: str, lx: np.ndarray, ly: np.ndarray, scale: float, seed: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    s = max(float(scale), 0.5)
+    x = lx * s
+    y = ly * s
+    t = (tex or "none").strip().lower()
+    if t == "leather":
+        ix, iy = np.floor(x), np.floor(y)
+        fx, fy = x - ix, y - iy
+        min_d = np.full_like(x, 2.0, dtype=np.float32)
+        for oy in (-1, 0, 1):
+            for ox in (-1, 0, 1):
+                cx, cy = ix + ox, iy + oy
+                jx = _hash21(cx, cy, seed) * 0.72 + 0.14
+                jy = _hash21(cx + 19.3, cy + 7.1, seed) * 0.72 + 0.14
+                d = np.hypot(ox + jx - fx, oy + jy - fy)
+                min_d = np.minimum(min_d, d)
+        h = (1.0 - np.clip(min_d, 0.0, 1.0)) ** 0.65 + _fbm2d(x * 2.2, y * 2.2, 2, seed + 3.0) * 0.15
+        return 0.86 + h * 0.22, (0.5 - h) * 0.18, h
+    if t == "metal":
+        h = _fbm2d(x * 0.35, y * 14.0, 3, seed) * 0.8 + _hash21(x * 2.0, y * 26.0, seed) * 0.18
+        return 0.88 + h * 0.24, (0.5 - h) * 0.22, h
+    if t == "marble":
+        warp = _fbm2d(x * 0.65, y * 0.65, 4, seed) * 3.2
+        vein = (np.sin(x * 1.15 + y * 0.55 + warp) * 0.5 + 0.5) ** 0.45
+        return 0.76 + vein * 0.30, (1.0 - vein) * 0.14, vein
+    if t == "carbon":
+        checker = ((np.floor(x).astype(np.int32) + np.floor(y).astype(np.int32)) & 1) == 0
+        uv = np.where(checker, np.abs(np.mod(x + y * 0.12, 1.0)), np.abs(np.mod(y - x * 0.12, 1.0)))
+        h = np.clip(np.sin(uv * math.pi), 0.0, 1.0)
+        return 0.78 + h * 0.32, (0.5 - h) * 0.24, h
+    if t == "water":
+        w1 = _fbm2d(x * 0.85, y * 0.85, 3, seed)
+        w2 = (np.sin(x * 2.2 + w1 * 4.5) * np.cos(y * 2.0 - w1 * 3.8)) * 0.5 + 0.5
+        h = w1 * 0.55 + w2 * 0.45
+        return 0.88 + h * 0.26, -0.10 * h, h
+    if t == "wood":
+        warp = _fbm2d(x * 0.45, y * 0.18, 3, seed) * 2.4
+        rings = np.sin((x * 1.8 + warp) * math.pi) * 0.5 + 0.5
+        return 0.72 + rings * 0.36, (0.5 - rings) * 0.16, rings
+    if t == "fabric":
+        wx_f = np.sin(x * math.pi * 2.0) * 0.5 + 0.5
+        wy_f = np.sin(y * math.pi * 2.0) * 0.5 + 0.5
+        h = np.clip(wx_f * 0.55 + wy_f * 0.45, 0.0, 1.0)
+        return 0.84 + h * 0.24, 0.12 + (1.0 - h) * 0.10, h
+    ones = np.ones_like(x, dtype=np.float32)
+    zeros = np.zeros_like(x, dtype=np.float32)
+    return ones, zeros, zeros
+
+
+def _apply_cinema_postfx_np(rgb: np.ndarray, depth: np.ndarray, sc: SceneGraph) -> np.ndarray:
+    h, w, _ = rgb.shape
+    out = rgb.astype(np.float32, copy=True)
+    dof = min(max(float(sc.meta.dof), 0.0), 1.0)
+    if dof > 0.001:
+        focus_z = min(max(float(sc.meta.focus_z), 0.0), 1.0)
+        coc = np.clip(np.abs(depth - focus_z) * dof * 2.2, 0.0, 1.0)
+        max_r = min(max(h * 0.014 * dof, 1.0), 8.0)
+        golden = 2.3999632
+        acc = out.copy()
+        wsum = np.ones((h, w, 1), dtype=np.float32)
+        for i in range(1, 9):
+            frac = math.sqrt(i / 8.0)
+            theta = i * golden
+            dx = int(round(math.cos(theta) * max_r * frac))
+            dy = int(round(math.sin(theta) * max_r * frac))
+            shifted = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+            wt = (coc * 0.75)[..., None]
+            acc += shifted * wt
+            wsum += wt
+        out = np.where(coc[..., None] > 0.04, acc / wsum, out)
+
+    bloom = min(max(float(sc.meta.bloom), 0.0), 2.0)
+    if bloom > 0.01:
+        thresh = min(max(float(sc.meta.bloom_threshold), 0.1), 3.0)
+        lum = 0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]
+        knee = 0.25
+        soft = np.clip(lum - thresh + knee, 0.0, 2.0 * knee)
+        contrib = (soft * soft) / (4.0 * knee + 1e-5)
+        bw = np.clip(np.maximum(lum - thresh, contrib) / np.maximum(lum, 1e-4), 0.0, 1.5)
+        bright = out * bw[..., None]
+        rad = int(min(max(round((h / 128.0) * (1.0 + bloom * 0.45)), 2), 10))
+        sigma = max(rad * 0.45, 1.0)
+        ks = np.exp(-((np.arange(-rad, rad + 1, dtype=np.float32)) ** 2) / (2.0 * sigma * sigma))
+        ks /= ks.sum()
+        temp = np.zeros_like(bright)
+        for i, kw in enumerate(ks):
+            off = i - rad
+            temp += np.roll(bright, off, axis=1) * kw
+        blurred = np.zeros_like(bright)
+        for i, kw in enumerate(ks):
+            off = i - rad
+            blurred += np.roll(temp, off, axis=0) * kw
+        out = out + blurred * (bloom * 0.55)
+
+    exp_v = min(max(float(sc.meta.exposure), 0.05), 8.0)
+    tm = (sc.meta.tonemap or "none").strip().lower()
+    if tm == "aces":
+        v = np.maximum(out * exp_v, 0.0)
+        out = np.clip((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), 0.0, 1.0)
+    elif tm == "reinhard":
+        v = np.maximum(out * exp_v, 0.0)
+        out = np.clip(v / (1.0 + v), 0.0, 1.0)
+    elif abs(exp_v - 1.0) > 0.001:
+        out = np.clip(out * exp_v, 0.0, 1.0)
+    else:
+        out = np.clip(out, 0.0, 1.0)
+    return out
+
+
 def render_numpy(scene: SceneGraph, width: int, height: int) -> dict[str, Any]:
     start = time.perf_counter()
     sc, worlds = resolve_layout_transforms(scene)
@@ -454,10 +589,44 @@ def render_numpy(scene: SceneGraph, width: int, height: int) -> dict[str, Any]:
             base_rgb = fill[:3][None, None, :]
 
         if n.type == "bg_grad":
-            rgb = rgb * (1.0 - opacity) + base_rgb * opacity
+            rgb = _blend_rgb(rgb, base_rgb, opacity, n.blend)
             if opacity > 0.5:
                 depth = np.maximum(depth, min(max(n.z, 0.0), 1.0) * 0.05)
                 masks[...] = mask_id
+        elif n.type == "diffusion_curve":
+            lx, ly = _to_local(wx, wy, invs[oi], n)
+            p = n.params
+            ax, ay = float(p.get("ax", -0.4)), float(p.get("ay", 0.0))
+            bx, by = float(p.get("bx", 0.0)), float(p.get("by", 0.35))
+            cx, cy = float(p.get("cx", 0.4)), float(p.get("cy", 0.0))
+            blur = min(max(float(p.get("blur", 0.28)), 0.02), 2.0)
+            min_d = np.full_like(lx, 1e6, dtype=np.float32)
+            best_s = np.zeros_like(lx, dtype=np.float32)
+            px0, py0 = ax, ay
+            for si in range(1, 17):
+                tt = si / 16.0
+                u = 1.0 - tt
+                nx_b = u * u * ax + 2.0 * u * tt * bx + tt * tt * cx
+                ny_b = u * u * ay + 2.0 * u * tt * by + tt * tt * cy
+                ex, ey = nx_b - px0, ny_b - py0
+                apx, apy = lx - px0, ly - py0
+                denom = max(ex * ex + ey * ey, 1e-8)
+                hh = np.clip((apx * ex + apy * ey) / denom, 0.0, 1.0)
+                dd = np.hypot(apx - ex * hh, apy - ey * hh)
+                signed_d = np.where(ex * apy - ey * apx >= 0.0, dd, -dd)
+                better = dd < min_d
+                min_d = np.where(better, dd, min_d)
+                best_s = np.where(better, signed_d, best_s)
+                px0, py0 = nx_b, ny_b
+            w_dist = min_d * scales[oi]
+            inf = np.clip(np.exp(-(w_dist * w_dist) / (blur * blur)), 0.0, 1.0)
+            side_t = _smoothstep(-blur * 0.45, blur * 0.45, best_s * scales[oi])[..., None]
+            dcol = fill[:3][None, None, :] * (1.0 - side_t) + fill2[:3][None, None, :] * side_t
+            a = np.clip(inf * opacity, 0.0, 1.0)
+            rgb = _blend_rgb(rgb, dcol, a, n.blend)
+            hit = a > 0.35
+            depth = np.where(hit, np.maximum(depth, min(max(n.z, 0.0), 1.0)), depth)
+            masks = np.where(hit, mask_id, masks)
         elif n.type == "gaussian2d":
             lx, ly = _to_local(wx, wy, invs[oi], n)
             sx = max(float(n.params.get("sx", 0.25)), 1e-3)
@@ -576,11 +745,36 @@ def render_numpy(scene: SceneGraph, width: int, height: int) -> dict[str, Any]:
                 nvec = np.zeros((height, width, 3), dtype=np.float32)
                 nvec[..., 2] = 1.0
 
+            albedo = base_rgb
+            rough_delta = 0.0
+            if (mat.texture or "none").strip().lower() != "none":
+                lx_t, ly_t = _to_local(wx, wy, invs[oi], n)
+                ts = max(float(mat.tex_scale), 0.5)
+                a_mul, r_d, h_c = _eval_procedural_surface(mat.texture, lx_t, ly_t, ts, float(sc.meta.seed))
+                albedo = np.clip(base_rgb * a_mul[..., None], 0.0, 1.5)
+                rough_delta = r_d
+                bump_amt = min(max(float(mat.bump), 0.0), 2.0)
+                if bump_amt > 0.001:
+                    beps = 0.012 / max(ts, 1.0)
+                    _, _, hx_b = _eval_procedural_surface(mat.texture, lx_t + beps, ly_t, ts, float(sc.meta.seed))
+                    _, _, hy_b = _eval_procedural_surface(mat.texture, lx_t, ly_t + beps, ts, float(sc.meta.seed))
+                    nx_b = nvec[..., 0] - (hx_b - h_c) * bump_amt * 1.6
+                    ny_b = nvec[..., 1] - (hy_b - h_c) * bump_amt * 1.6
+                    nz_b = nvec[..., 2]
+                    blen = np.maximum(np.sqrt(nx_b * nx_b + ny_b * ny_b + nz_b * nz_b), 1e-5)
+                    nvec = np.stack([nx_b / blen, ny_b / blen, nz_b / blen], axis=-1)
+
+            use_hdr = (
+                sc.meta.dof > 0.001
+                or sc.meta.bloom > 0.01
+                or (sc.meta.tonemap or "none").strip().lower() != "none"
+                or abs(float(sc.meta.exposure) - 1.0) > 0.001
+            )
             if elev > 0.001 or mat.emissive > 0.001:
-                rough = min(max(mat.roughness, 0.05), 1.0)
+                rough = np.clip(mat.roughness + rough_delta, 0.05, 1.0)
                 metal = min(max(mat.metallic, 0.0), 1.0)
-                spec_pow = min(max(2.0 / (rough * rough) - 1.5, 4.0), 96.0)
-                shaded = np.broadcast_to(base_rgb, (height, width, 3)).copy() * ambient
+                spec_pow = np.clip(2.0 / (rough * rough) - 1.5, 4.0, 96.0)
+                shaded = np.broadcast_to(albedo, (height, width, 3)).copy() * ambient
                 for li, ldef in enumerate(lights):
                     lcol = light_cols[li]
                     if ldef.kind == "directional":
@@ -601,19 +795,20 @@ def render_numpy(scene: SceneGraph, width: int, height: int) -> dict[str, Any]:
                     spec = (ndh**spec_pow) * (0.18 + 0.65 * metal) * (1.0 - rough * 0.65)
                     energy = ldef.intensity * atten
                     diff_s = 1.0 - 0.55 * metal
-                    spec_col = base_rgb * metal + (1.0 - metal)
+                    spec_col = albedo * metal + (1.0 - metal)
                     if isinstance(energy, np.ndarray):
                         e3 = energy[..., None]
                     else:
                         e3 = energy
-                    shaded += (base_rgb * (ndl * diff_s)[..., None] + spec_col * spec[..., None]) * lcol[None, None, :] * e3
+                    shaded += (albedo * (ndl * diff_s)[..., None] + spec_col * spec[..., None]) * lcol[None, None, :] * e3
                 rim = ((1.0 - np.maximum(nvec[..., 2], 0.0)) ** 2.4) * 0.22 * min(elev, 1.0)
-                shaded = np.clip(shaded + base_rgb * rim[..., None] + base_rgb * mat.emissive * 0.65, 0.0, 1.0)
+                cap = 4.0 if use_hdr else 1.0
+                shaded = np.clip(shaded + albedo * rim[..., None] + albedo * mat.emissive * 0.65, 0.0, cap)
             else:
-                shaded = base_rgb
+                shaded = albedo
 
-            a = np.clip(cov * opacity, 0.0, 1.0)[..., None]
-            rgb = rgb * (1.0 - a) + shaded * a
+            a = np.clip(cov * opacity, 0.0, 1.0)
+            rgb = _blend_rgb(rgb, shaded, a, n.blend)
             hit = (cov > 0.5) & (opacity > 0.05)
             depth = np.where(hit, min(max(n.z, 0.0), 1.0), depth)
             normals = np.where(hit[..., None], nvec, normals)
@@ -627,6 +822,14 @@ def render_numpy(scene: SceneGraph, width: int, height: int) -> dict[str, Any]:
     if sc.meta.grain > 0.001:
         g = (_hash21(wx * 512.0, wy * 512.0, float(sc.meta.seed)) - 0.5) * min(max(sc.meta.grain, 0.0), 0.25)
         rgb = np.clip(rgb + g[..., None], 0.0, 1.0)
+
+    if (
+        sc.meta.dof > 0.001
+        or sc.meta.bloom > 0.01
+        or (sc.meta.tonemap or "none").strip().lower() != "none"
+        or abs(float(sc.meta.exposure) - 1.0) > 0.001
+    ):
+        rgb = _apply_cinema_postfx_np(rgb, depth, sc)
 
     rgba_out = np.empty((height, width, 4), dtype=np.uint8)
     rgba_out[..., :3] = (np.clip(rgb, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)

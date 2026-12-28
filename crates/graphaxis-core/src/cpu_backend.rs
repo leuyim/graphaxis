@@ -3,8 +3,15 @@
 use crate::coords::pixel_to_cartesian;
 use crate::ir::SceneGraph;
 use crate::layout::ResolvedNode;
-use crate::lighting::{apply_post_process, node_gradient_color, resolve_background, resolve_lights, shade_25d};
-use crate::primitives::{eval_gaussian2d, eval_noise_field, eval_sdf_world, smooth_min, smoothstep};
+use crate::lighting::{
+    apply_post_process, blend_rgb, node_gradient_color, resolve_background, resolve_lights,
+    shade_25d_hdr,
+};
+use crate::postfx;
+use crate::primitives::{
+    eval_diffusion_curve, eval_gaussian2d, eval_noise_field, eval_procedural_surface,
+    eval_sdf_world, smooth_min, smoothstep, world_to_local,
+};
 use crate::RenderOutput;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -32,6 +39,7 @@ pub fn render_cpu(
     let grain = scene.meta.grain;
     let bloom = scene.meta.bloom.clamp(0.0, 2.0);
     let seed = scene.meta.seed;
+    let use_cinema = postfx::needs_cinema_postfx(&scene.meta);
 
     let mask_to_pos: HashMap<u32, usize> = nodes
         .iter()
@@ -40,8 +48,8 @@ pub fn render_cpu(
         .collect();
 
     // Nodes that are consumed strictly as CSG subtract/intersect targets? Keep normal painting unless hidden.
-    let render_row = |py: usize| -> (Vec<u8>, Vec<f32>, Vec<u8>, Vec<u32>) {
-        let mut row_rgba = vec![0u8; w * 4];
+    let render_row = |py: usize| -> (Vec<[f32; 3]>, Vec<f32>, Vec<u8>, Vec<u32>) {
+        let mut row_hdr = vec![[0.0f32; 3]; w];
         let mut row_depth = vec![0.0f32; w];
         let mut row_normals = vec![0u8; w * 3];
         let mut row_masks = vec![0u32; w];
@@ -66,12 +74,25 @@ pub fn render_cpu(
                 match node.kind.as_str() {
                     "bg_grad" => {
                         let a = opacity;
-                        rgb[0] = rgb[0] * (1.0 - a) + base_rgba[0] * a;
-                        rgb[1] = rgb[1] * (1.0 - a) + base_rgba[1] * a;
-                        rgb[2] = rgb[2] * (1.0 - a) + base_rgba[2] * a;
+                        rgb = blend_rgb(rgb, [base_rgba[0], base_rgba[1], base_rgba[2]], a, node.blend_mode);
                         if a > 0.5 {
                             depth = depth.max(node.z.clamp(0.0, 1.0) * 0.05);
                             mask = node.mask_id;
+                        }
+                    }
+                    "diffusion_curve" => {
+                        let (inf, side_t) = eval_diffusion_curve(node, wp);
+                        let a = (inf * opacity).clamp(0.0, 1.0);
+                        if a > 0.002 {
+                            let sr = node.fill[0] + (node.fill2[0] - node.fill[0]) * side_t;
+                            let sg = node.fill[1] + (node.fill2[1] - node.fill[1]) * side_t;
+                            let sb = node.fill[2] + (node.fill2[2] - node.fill[2]) * side_t;
+                            rgb = blend_rgb(rgb, [sr, sg, sb], a, node.blend_mode);
+                            if a > 0.35 {
+                                depth = depth.max(node.z.clamp(0.0, 1.0));
+                                mask = node.mask_id;
+                                norm = [0.0, 0.0, 1.0];
+                            }
                         }
                     }
                     "gaussian2d" => {
@@ -79,9 +100,10 @@ pub fn render_cpu(
                         let a = (g * opacity).clamp(0.0, 1.0);
                         if a > 0.002 {
                             let add = node.material.emissive.max(0.0) * 0.35;
-                            rgb[0] = (rgb[0] * (1.0 - a) + base_rgba[0] * (a + add * g)).clamp(0.0, 1.0);
-                            rgb[1] = (rgb[1] * (1.0 - a) + base_rgba[1] * (a + add * g)).clamp(0.0, 1.0);
-                            rgb[2] = (rgb[2] * (1.0 - a) + base_rgba[2] * (a + add * g)).clamp(0.0, 1.0);
+                            let sr = base_rgba[0] * (1.0 + add);
+                            let sg = base_rgba[1] * (1.0 + add);
+                            let sb = base_rgba[2] * (1.0 + add);
+                            rgb = blend_rgb(rgb, [sr, sg, sb], a, node.blend_mode);
                             if a > 0.25 {
                                 depth = depth.max(node.z.clamp(0.0, 1.0));
                                 mask = node.mask_id;
@@ -93,9 +115,7 @@ pub fn render_cpu(
                         let nf = eval_noise_field(node, wp);
                         let a = (nf * opacity).clamp(0.0, 1.0);
                         if a > 0.002 {
-                            rgb[0] = rgb[0] * (1.0 - a) + base_rgba[0] * a;
-                            rgb[1] = rgb[1] * (1.0 - a) + base_rgba[1] * a;
-                            rgb[2] = rgb[2] * (1.0 - a) + base_rgba[2] * a;
+                            rgb = blend_rgb(rgb, [base_rgba[0], base_rgba[1], base_rgba[2]], a, node.blend_mode);
                             if a > 0.35 {
                                 depth = depth.max(node.z.clamp(0.0, 1.0));
                                 mask = node.mask_id;
@@ -148,7 +168,7 @@ pub fn render_cpu(
                         let soft = node.softness.max(1.5 / height as f32);
                         let cov = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, d);
                         if cov > 0.002 {
-                            let n_vec = if elev > 0.001 {
+                            let mut n_vec = if elev > 0.001 {
                                 let eps = 0.006f32;
                                 let dx1 = eval_sdf_at(node, csg_target, wp.x + eps, wp.y);
                                 let dx0 = eval_sdf_at(node, csg_target, wp.x - eps, wp.y);
@@ -167,18 +187,51 @@ pub fn render_cpu(
                                 [0.0, 0.0, 1.0]
                             };
 
-                            let shaded = shade_25d(
-                                [base_rgba[0], base_rgba[1], base_rgba[2]],
+                            let mut albedo = [base_rgba[0], base_rgba[1], base_rgba[2]];
+                            let mut rough_delta = 0.0f32;
+                            if node.tex_id > 0 {
+                                let lp = world_to_local(node, wp);
+                                let ts = node.material.tex_scale.max(0.5);
+                                let (a_mul, r_d, h_c) = eval_procedural_surface(node.tex_id, lp, ts, seed as f32);
+                                albedo[0] = (albedo[0] * a_mul).clamp(0.0, 1.5);
+                                albedo[1] = (albedo[1] * a_mul).clamp(0.0, 1.5);
+                                albedo[2] = (albedo[2] * a_mul).clamp(0.0, 1.5);
+                                rough_delta = r_d;
+                                let bump = node.material.bump.clamp(0.0, 2.0);
+                                if bump > 0.001 {
+                                    let beps = 0.012 / ts.max(1.0);
+                                    let (_, _, hx) = eval_procedural_surface(
+                                        node.tex_id,
+                                        crate::coords::Vec2::new(lp.x + beps, lp.y),
+                                        ts,
+                                        seed as f32,
+                                    );
+                                    let (_, _, hy) = eval_procedural_surface(
+                                        node.tex_id,
+                                        crate::coords::Vec2::new(lp.x, lp.y + beps),
+                                        ts,
+                                        seed as f32,
+                                    );
+                                    let nx = n_vec[0] - (hx - h_c) * bump * 1.6;
+                                    let ny = n_vec[1] - (hy - h_c) * bump * 1.6;
+                                    let nz = n_vec[2];
+                                    let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+                                    n_vec = [nx / len, ny / len, nz / len];
+                                }
+                            }
+
+                            let shaded = shade_25d_hdr(
+                                albedo,
                                 n_vec,
                                 wp,
                                 node,
                                 &lights,
                                 ambient,
+                                rough_delta,
+                                use_cinema,
                             );
                             let a = (cov * opacity).clamp(0.0, 1.0);
-                            rgb[0] = rgb[0] * (1.0 - a) + shaded[0] * a;
-                            rgb[1] = rgb[1] * (1.0 - a) + shaded[1] * a;
-                            rgb[2] = rgb[2] * (1.0 - a) + shaded[2] * a;
+                            rgb = blend_rgb(rgb, shaded, a, node.blend_mode);
 
                             if cov > 0.5 && opacity > 0.05 {
                                 depth = node.z.clamp(0.0, 1.0);
@@ -190,13 +243,7 @@ pub fn render_cpu(
                 }
             }
 
-            rgb = apply_post_process(rgb, wp, aspect, vignette, grain, seed);
-            let oi = px * 4;
-            row_rgba[oi] = (rgb[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            row_rgba[oi + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            row_rgba[oi + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-            row_rgba[oi + 3] = 255;
-
+            row_hdr[px] = apply_post_process(rgb, wp, aspect, vignette, grain, seed);
             row_depth[px] = depth;
             let ni = px * 3;
             row_normals[ni] = ((norm[0] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
@@ -204,7 +251,7 @@ pub fn render_cpu(
             row_normals[ni + 2] = ((norm[2] * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
             row_masks[px] = mask;
         }
-        (row_rgba, row_depth, row_normals, row_masks)
+        (row_hdr, row_depth, row_normals, row_masks)
     };
 
     let rows: Vec<_> = if let Some(nt) = threads.filter(|&t| t > 0) {
@@ -230,14 +277,14 @@ pub fn render_cpu(
         (0..h).into_par_iter().map(render_row).collect()
     };
 
-    let mut rgba = Vec::with_capacity(total * 4);
+    let mut hdr_rgb = Vec::with_capacity(total);
     let mut depth = Vec::with_capacity(total);
     let mut normals = Vec::with_capacity(total * 3);
     let mut masks = Vec::with_capacity(total);
     let mut node_pixel_counts = vec![0u32; scene.nodes.len()];
 
-    for (rr, rd, rn, rm) in rows {
-        rgba.extend_from_slice(&rr);
+    for (rh, rd, rn, rm) in rows {
+        hdr_rgb.extend_from_slice(&rh);
         depth.extend_from_slice(&rd);
         normals.extend_from_slice(&rn);
         for &m in &rm {
@@ -246,6 +293,18 @@ pub fn render_cpu(
             }
         }
         masks.extend_from_slice(&rm);
+    }
+
+    if use_cinema {
+        postfx::apply_cinema_postfx(&mut hdr_rgb, &depth, w, h, &scene.meta);
+    }
+
+    let mut rgba = Vec::with_capacity(total * 4);
+    for px in hdr_rgb {
+        rgba.push((px[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        rgba.push((px[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        rgba.push((px[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+        rgba.push(255);
     }
 
     let render_ms = start.elapsed().as_secs_f64() * 1000.0;

@@ -7,7 +7,7 @@ import math
 import re
 from typing import Any
 
-from .schema import KNOWN_PRIMITIVES, SceneGraph
+from .schema import KNOWN_PRIMITIVES, VALID_BLENDS, VALID_TEXTURES, VALID_TONEMAPS, SceneGraph
 
 _FENCE_SEARCH_RE = re.compile(r"```(?:gax|json|yaml|text)?\s*\r?\n(.*?)\r?\n\s*```", re.DOTALL | re.IGNORECASE)
 _HEX3_RE = re.compile(r"^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$")
@@ -46,6 +46,10 @@ PRIMITIVE_ALIASES: dict[str, str] = {
     "curve": "bezier",
     "sdf_bezier": "bezier",
     "sdf_curve": "bezier",
+    "dcurve": "diffusion_curve",
+    "grad_curve": "diffusion_curve",
+    "mesh_curve": "diffusion_curve",
+    "diffusion": "diffusion_curve",
     "gaussian": "gaussian2d",
     "sdf_gaussian": "gaussian2d",
     "splat": "gaussian2d",
@@ -131,8 +135,27 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
         data["palette"] = new_pal
 
     meta = data.get("meta", {})
-    if isinstance(meta, dict) and isinstance(meta.get("background"), str):
-        meta["background"] = expand_hex(meta["background"])
+    if isinstance(meta, dict):
+        if isinstance(meta.get("background"), str):
+            meta["background"] = expand_hex(meta["background"])
+        if "tonemap" in meta:
+            tm = str(meta["tonemap"]).strip().lower()
+            if tm not in VALID_TONEMAPS:
+                warnings.append(f"Unknown tonemap '{tm}'; reset to 'none'.")
+                meta["tonemap"] = "none"
+            else:
+                meta["tonemap"] = tm
+
+    materials = data.get("materials", [])
+    if isinstance(materials, list):
+        for mi, m in enumerate(materials):
+            if isinstance(m, dict) and "texture" in m:
+                tx = str(m["texture"]).strip().lower()
+                if tx not in VALID_TEXTURES:
+                    warnings.append(f"Unknown material[{mi}].texture '{tx}'; reset to 'none'.")
+                    m["texture"] = "none"
+                else:
+                    m["texture"] = tx
 
     nodes = data.get("nodes", [])
     if isinstance(nodes, list):
@@ -141,6 +164,14 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
             if not isinstance(n, dict):
                 continue
             ntype = str(n.get("type", "")).strip()
+            if "blend" in n:
+                bl = str(n.get("blend") or "normal").strip().lower()
+                if bl not in VALID_BLENDS:
+                    warnings.append(f"Unknown blend '{bl}' on '{n.get('id')}'; reset to 'normal'.")
+                    n["blend"] = "normal"
+                else:
+                    n["blend"] = bl
+
             if ntype in PRIMITIVE_ALIASES:
                 canonical = PRIMITIVE_ALIASES[ntype]
                 n["type"] = canonical
@@ -204,7 +235,7 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                         if alias != "stroke":
                             params[canonical] = params.pop(alias)
                             warnings.append(f"Mapped alias '{alias}' -> '{canonical}' on '{n.get('id')}'.")
-                if ntype == "bezier":
+                if ntype in ("bezier", "diffusion_curve"):
                     for p_key, (kx, ky) in (("p0", ("ax", "ay")), ("p1", ("bx", "by")), ("p2", ("cx", "cy"))):
                         pval = params.get(p_key)
                         if isinstance(pval, (list, tuple)) and len(pval) >= 2:

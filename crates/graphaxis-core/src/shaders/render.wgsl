@@ -15,12 +15,12 @@ struct Params {
     bg_r: f32,
     bg_g: f32,
     bg_b: f32,
-    _pad0: f32,
-    _pad1: f32,
+    exposure: f32,
+    tonemap_id: f32,
     _pad2: f32,
 };
 
-// Packed node representation: 8 vec4<f32> = 128 bytes per node
+// Packed node representation: 12 vec4<f32> = 192 bytes per node
 struct GpuNode {
     // inv0: m00, m01, tx, scale_est
     inv0: vec4<f32>,
@@ -43,6 +43,8 @@ struct GpuNode {
     // p0..p3, p4..p7
     p0: vec4<f32>,
     p1: vec4<f32>,
+    // tex: tex_id, bump, tex_scale, blend_mode
+    tex: vec4<f32>,
 };
 
 struct GpuLight {
@@ -284,10 +286,134 @@ fn sd_arc(p: vec2<f32>, ra: f32, rb: f32, c_rot: f32, s_rot: f32, sc_x: f32, sc_
     return abs(length(vec2<f32>(qx, qy)) - ra) - rb;
 }
 
+fn blend_rgb(dst: vec3<f32>, src: vec3<f32>, a: f32, mode: u32) -> vec3<f32> {
+    let alpha = clamp(a, 0.0, 1.0);
+    if (alpha <= 0.0001) {
+        return dst;
+    }
+    var out = dst;
+    let d = max(dst, vec3<f32>(0.0));
+    let s = max(src, vec3<f32>(0.0));
+    var b = s;
+    if (mode == 1u) {
+        b = d * clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (mode == 2u) {
+        b = vec3<f32>(1.0) - (vec3<f32>(1.0) - clamp(d, vec3<f32>(0.0), vec3<f32>(1.0))) * (vec3<f32>(1.0) - clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)));
+    } else if (mode == 3u) {
+        let dc = clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
+        let sc = clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+        b = vec3<f32>(
+            select(1.0 - 2.0 * (1.0 - dc.x) * (1.0 - sc.x), 2.0 * dc.x * sc.x, dc.x < 0.5),
+            select(1.0 - 2.0 * (1.0 - dc.y) * (1.0 - sc.y), 2.0 * dc.y * sc.y, dc.y < 0.5),
+            select(1.0 - 2.0 * (1.0 - dc.z) * (1.0 - sc.z), 2.0 * dc.z * sc.z, dc.z < 0.5),
+        );
+    } else if (mode == 4u) {
+        b = d + s;
+    } else if (mode == 5u) {
+        let dc = clamp(d, vec3<f32>(0.0), vec3<f32>(1.0));
+        let sc = clamp(s, vec3<f32>(0.0), vec3<f32>(1.0));
+        b = (vec3<f32>(1.0) - 2.0 * sc) * dc * dc + 2.0 * sc * dc;
+    }
+    out = d + (b - d) * alpha;
+    return out;
+}
+
+fn eval_proc_surface(tex_id: u32, lp: vec2<f32>, scale: f32, seed: f32) -> vec3<f32> {
+    let s = max(scale, 0.5);
+    let x = lp.x * s;
+    let y = lp.y * s;
+    if (tex_id == 1u) {
+        let ix = floor(x);
+        let iy = floor(y);
+        let fx = x - ix;
+        let fy = y - iy;
+        var min_d: f32 = 2.0;
+        for (var oy: i32 = -1; oy <= 1; oy = oy + 1) {
+            for (var ox: i32 = -1; ox <= 1; ox = ox + 1) {
+                let cx = ix + f32(ox);
+                let cy = iy + f32(oy);
+                let jx = hash21(cx, cy, seed) * 0.72 + 0.14;
+                let jy = hash21(cx + 19.3, cy + 7.1, seed) * 0.72 + 0.14;
+                let d = length(vec2<f32>(f32(ox) + jx - fx, f32(oy) + jy - fy));
+                min_d = min(min_d, d);
+            }
+        }
+        let h = pow(1.0 - clamp(min_d, 0.0, 1.0), 0.65) + fbm2d(x * 2.2, y * 2.2, 2u, seed + 3.0) * 0.15;
+        return vec3<f32>(0.86 + h * 0.22, (0.5 - h) * 0.18, h);
+    } else if (tex_id == 2u) {
+        let h = fbm2d(x * 0.35, y * 14.0, 3u, seed) * 0.8 + hash21(x * 2.0, y * 26.0, seed) * 0.18;
+        return vec3<f32>(0.88 + h * 0.24, (0.5 - h) * 0.22, h);
+    } else if (tex_id == 3u) {
+        let warp = fbm2d(x * 0.65, y * 0.65, 4u, seed) * 3.2;
+        let vein = pow(sin(x * 1.15 + y * 0.55 + warp) * 0.5 + 0.5, 0.45);
+        return vec3<f32>(0.76 + vein * 0.30, (1.0 - vein) * 0.14, vein);
+    } else if (tex_id == 4u) {
+        let checker = ((i32(floor(x)) + i32(floor(y))) & 1) == 0;
+        let uv = select(abs(fract(y - x * 0.12)), abs(fract(x + y * 0.12)), checker);
+        let h = clamp(sin(uv * PI), 0.0, 1.0);
+        return vec3<f32>(0.78 + h * 0.32, (0.5 - h) * 0.24, h);
+    } else if (tex_id == 5u) {
+        let w1 = fbm2d(x * 0.85, y * 0.85, 3u, seed);
+        let w2 = (sin(x * 2.2 + w1 * 4.5) * cos(y * 2.0 - w1 * 3.8)) * 0.5 + 0.5;
+        let h = w1 * 0.55 + w2 * 0.45;
+        return vec3<f32>(0.88 + h * 0.26, -0.10 * h, h);
+    } else if (tex_id == 6u) {
+        let warp = fbm2d(x * 0.45, y * 0.18, 3u, seed) * 2.4;
+        let rings = sin((x * 1.8 + warp) * PI) * 0.5 + 0.5;
+        return vec3<f32>(0.72 + rings * 0.36, (0.5 - rings) * 0.16, rings);
+    } else if (tex_id == 7u) {
+        let wx = sin(x * PI * 2.0) * 0.5 + 0.5;
+        let wy = sin(y * PI * 2.0) * 0.5 + 0.5;
+        let h = clamp(wx * 0.55 + wy * 0.45, 0.0, 1.0);
+        return vec3<f32>(0.84 + h * 0.24, 0.12 + (1.0 - h) * 0.10, h);
+    }
+    return vec3<f32>(1.0, 0.0, 0.0);
+}
+
+fn eval_diffusion_curve(n: GpuNode, wp: vec2<f32>) -> vec2<f32> {
+    let lp = to_local(n, wp);
+    let ax = n.p0.x;
+    let ay = n.p0.y;
+    let bx = n.p0.z;
+    let by = n.p0.w;
+    let cx = n.p1.x;
+    let cy = n.p1.y;
+    let blur = max(n.p1.z, 0.02);
+    var min_d: f32 = 1e6;
+    var best_s: f32 = 0.0;
+    var px = ax;
+    var py = ay;
+    for (var i: u32 = 1u; i <= 16u; i = i + 1u) {
+        let t = f32(i) / 16.0;
+        let u = 1.0 - t;
+        let nx = u * u * ax + 2.0 * u * t * bx + t * t * cx;
+        let ny = u * u * ay + 2.0 * u * t * by + t * t * cy;
+        let ex = nx - px;
+        let ey = ny - py;
+        let apx = lp.x - px;
+        let apy = lp.y - py;
+        let denom = max(ex * ex + ey * ey, 1e-8);
+        let h = clamp((apx * ex + apy * ey) / denom, 0.0, 1.0);
+        let dx = apx - ex * h;
+        let dy = apy - ey * h;
+        let d = sqrt(dx * dx + dy * dy);
+        if (d < min_d) {
+            min_d = d;
+            best_s = select(-d, d, ex * apy - ey * apx >= 0.0);
+        }
+        px = nx;
+        py = ny;
+    }
+    let w_dist = min_d * n.inv0.w;
+    let inf = clamp(exp(-(w_dist * w_dist) / (blur * blur)), 0.0, 1.0);
+    let side_t = sstep(-blur * 0.45, blur * 0.45, best_s * n.inv0.w);
+    return vec2<f32>(inf, side_t);
+}
+
 // kind IDs:
 // 0=bg_grad, 1=sdf_circle, 2=sdf_box, 3=sdf_rbox, 4=sdf_capsule, 5=sdf_ellipse,
 // 6=sdf_star, 7=sdf_polygon, 8=bezier, 9=gaussian2d, 10=fbm_ridge, 11=noise_field,
-// 12=text, 13=sdf_ring, 14=sdf_arc
+// 12=text, 13=sdf_ring, 14=sdf_arc, 15=diffusion_curve
 fn eval_sdf_world(n: GpuNode, wp: vec2<f32>) -> f32 {
     let kind = u32(n.nmeta.x + 0.5);
     let lp = to_local(n, wp);
@@ -421,10 +547,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         let nz = n.inv1.w;
 
         if (kind == 0u) {
-            rgb = mix(rgb, base_rgba.rgb, opacity);
+            rgb = blend_rgb(rgb, base_rgba.rgb, opacity, u32(n.tex.w + 0.5));
             if (opacity > 0.5) {
                 depth = max(depth, clamp(nz, 0.0, 1.0) * 0.05);
                 mask = u32(n.nmeta.y + 0.5);
+            }
+        } else if (kind == 15u) {
+            let dc = eval_diffusion_curve(n, wp);
+            let a = clamp(dc.x * opacity, 0.0, 1.0);
+            if (a > 0.002) {
+                let dcol = mix(n.fill.rgb, n.fill2.rgb, dc.y);
+                rgb = blend_rgb(rgb, dcol, a, u32(n.tex.w + 0.5));
+                if (a > 0.35) {
+                    depth = max(depth, clamp(nz, 0.0, 1.0));
+                    mask = u32(n.nmeta.y + 0.5);
+                    norm = vec3<f32>(0.0, 0.0, 1.0);
+                }
             }
         } else if (kind == 9u) {
             let lp = to_local(n, wp);
@@ -504,9 +642,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let slope = pow(abs(clamp(-d / bevel, 0.0, 1.0) - 1.0), 0.7) * elev * 2.2;
                     nvec = normalize(vec3<f32>(gx * slope, gy * slope, 1.0));
                 }
-                let shaded = shade_25d(base_rgba.rgb, nvec, wp, n);
+                var albedo = base_rgba.rgb;
+                let tid = u32(n.tex.x + 0.5);
+                if (tid > 0u) {
+                    let lp = to_local(n, wp);
+                    let ts = max(n.tex.z, 0.5);
+                    let surf = eval_proc_surface(tid, lp, ts, params.seed);
+                    albedo = clamp(albedo * surf.x, vec3<f32>(0.0), vec3<f32>(1.5));
+                    let bump = clamp(n.tex.y, 0.0, 2.0);
+                    if (bump > 0.001) {
+                        let beps = 0.012 / max(ts, 1.0);
+                        let hx = eval_proc_surface(tid, vec2<f32>(lp.x + beps, lp.y), ts, params.seed).z;
+                        let hy = eval_proc_surface(tid, vec2<f32>(lp.x, lp.y + beps), ts, params.seed).z;
+                        nvec = normalize(vec3<f32>(nvec.x - (hx - surf.z) * bump * 1.6, nvec.y - (hy - surf.z) * bump * 1.6, nvec.z));
+                    }
+                }
+                let shaded = shade_25d(albedo, nvec, wp, n);
                 let a = clamp(cov * opacity, 0.0, 1.0);
-                rgb = mix(rgb, shaded, a);
+                rgb = blend_rgb(rgb, shaded, a, u32(n.tex.w + 0.5));
                 if (cov > 0.5 && opacity > 0.05) {
                     depth = clamp(nz, 0.0, 1.0);
                     norm = nvec;
@@ -525,6 +678,15 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (params.grain > 0.001) {
         let g = (hash21(wp.x * 512.0, wp.y * 512.0, params.seed) - 0.5) * clamp(params.grain, 0.0, 0.25);
         rgb = clamp(rgb + vec3<f32>(g), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    rgb = rgb * clamp(params.exposure, 0.05, 8.0);
+    let tmid = u32(params.tonemap_id + 0.5);
+    if (tmid == 1u) {
+        let v = max(rgb, vec3<f32>(0.0));
+        rgb = clamp((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (tmid == 2u) {
+        let v = max(rgb, vec3<f32>(0.0));
+        rgb = clamp(v / (vec3<f32>(1.0) + v), vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
     let r = u32(clamp(rgb.r, 0.0, 1.0) * 255.0 + 0.5);

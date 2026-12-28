@@ -26,6 +26,7 @@ KNOWN_PRIMITIVES = {
     "sdf_polygon",
     "sdf_ring",
     "sdf_arc",
+    "diffusion_curve",
     "bezier",
     "gaussian2d",
     "fbm_ridge",
@@ -33,20 +34,24 @@ KNOWN_PRIMITIVES = {
     "text",
 }
 
+VALID_BLENDS = {"normal", "multiply", "screen", "overlay", "add", "soft_light"}
+VALID_TEXTURES = {"none", "leather", "metal", "marble", "carbon", "water", "wood", "fabric"}
+VALID_TONEMAPS = {"none", "aces", "reinhard"}
+
 
 def gax_syntax_reference() -> str:
     """Return a compact, canonical `.gax` IR grammar reference for LLMs and agents."""
     return (
         "GAX IR (Cartesian [-1,1], y-up, higher z draws ON TOP — place rims/borders below foreground z):\n"
-        "Directives: META width= height= background= | P 0:#hex ... | "
-        "M 0:rough=,metal=,elev=,opacity=,bevel= | "
+        "Directives: META width= height= background= tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
+        "P 0:#hex ... | M 0:rough=,metal=,elev=,opacity=,bevel=,tex=none|leather|metal|marble|carbon|water|wood|fabric,bump=,tex_scale= | "
         "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
-        "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= softness=\n"
-        "Primitives (15): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_ring(r,thickness), "
+        "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= blend=normal|multiply|screen|overlay|add|soft_light softness=\n"
+        "Primitives (16): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_ring(r,thickness), "
         "sdf_arc(r,thickness,start_deg,end_deg), sdf_box(w,h), sdf_rbox(w,h,corner), "
         "sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), sdf_star(r,inner,points), "
         "sdf_polygon(points=[[x,y],...]), bezier(ax,ay,bx,by,cx,cy,width), "
-        "gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
+        "diffusion_curve(ax,ay,bx,by,cx,cy,fill,fill2,blur), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
         "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, "
         "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=.\n"
         "Refinements: prefer patch_gax (SET/MOVE/ROTATE/ADD/DEL) for small tweaks over rewriting the full scene."
@@ -70,8 +75,13 @@ class SceneMeta(BaseModel):
     vignette: float = 0.0
     bloom: float = 0.0
     background: str = "#0b1020"
+    tonemap: str = "none"
+    exposure: float = 1.0
+    dof: float = 0.0
+    focus_z: float = 0.5
+    bloom_threshold: float = 0.72
 
-    @field_validator("ambient", "grain", "vignette", "bloom")
+    @field_validator("ambient", "grain", "vignette", "bloom", "exposure", "dof", "focus_z", "bloom_threshold")
     @classmethod
     def _finite_meta(cls, v: float, info) -> float:
         return _check_finite(v, f"meta.{info.field_name}")
@@ -106,8 +116,11 @@ class MaterialDef(BaseModel):
     emissive: float = 0.0
     opacity: float = 1.0
     bevel: float = 0.04
+    texture: str = "none"
+    bump: float = 0.0
+    tex_scale: float = 8.0
 
-    @field_validator("roughness", "metallic", "elevation", "emissive", "opacity", "bevel")
+    @field_validator("roughness", "metallic", "elevation", "emissive", "opacity", "bevel", "bump", "tex_scale")
     @classmethod
     def _finite_mat(cls, v: float, info) -> float:
         return _check_finite(v, f"material.{info.field_name}")
@@ -169,6 +182,7 @@ class NodeDef(BaseModel):
     softness: float = 0.008
     label: str = ""
     visible: float = 1.0
+    blend: str = "normal"
 
     @field_validator("z", "grad_angle_deg", "softness", "visible")
     @classmethod

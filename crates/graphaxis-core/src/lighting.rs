@@ -66,6 +66,39 @@ pub fn node_gradient_color(node: &ResolvedNode, wp: Vec2) -> [f32; 4] {
 }
 
 #[inline]
+pub fn blend_rgb(dst: [f32; 3], src: [f32; 3], a: f32, mode: u8) -> [f32; 3] {
+    let alpha = a.clamp(0.0, 1.0);
+    if alpha <= 0.0001 {
+        return dst;
+    }
+    let mut out = [0.0f32; 3];
+    for c in 0..3 {
+        let d = dst[c].max(0.0);
+        let s = src[c].max(0.0);
+        let blended = match mode {
+            1 => d * s.clamp(0.0, 1.0), // multiply
+            2 => 1.0 - (1.0 - d.clamp(0.0, 1.0)) * (1.0 - s.clamp(0.0, 1.0)), // screen
+            3 => {
+                // overlay
+                let dc = d.clamp(0.0, 1.0);
+                let sc = s.clamp(0.0, 1.0);
+                if dc < 0.5 { 2.0 * dc * sc } else { 1.0 - 2.0 * (1.0 - dc) * (1.0 - sc) }
+            }
+            4 => d + s, // add (HDR-preserving)
+            5 => {
+                // soft_light (Pegtop formula)
+                let dc = d.clamp(0.0, 1.0);
+                let sc = s.clamp(0.0, 1.0);
+                (1.0 - 2.0 * sc) * dc * dc + 2.0 * sc * dc
+            }
+            _ => s, // normal
+        };
+        out[c] = d + (blended - d) * alpha;
+    }
+    out
+}
+
+#[inline]
 pub fn shade_25d(
     base: [f32; 3],
     normal: [f32; 3],
@@ -74,11 +107,25 @@ pub fn shade_25d(
     lights: &[ResolvedLight],
     ambient: f32,
 ) -> [f32; 3] {
+    shade_25d_hdr(base, normal, wp, node, lights, ambient, 0.0, false)
+}
+
+#[inline]
+pub fn shade_25d_hdr(
+    base: [f32; 3],
+    normal: [f32; 3],
+    wp: Vec2,
+    node: &ResolvedNode,
+    lights: &[ResolvedLight],
+    ambient: f32,
+    rough_delta: f32,
+    allow_hdr: bool,
+) -> [f32; 3] {
     let mat = &node.material;
     if mat.elevation <= 0.001 && mat.emissive <= 0.001 {
         return base;
     }
-    let rough = mat.roughness.clamp(0.05, 1.0);
+    let rough = (mat.roughness + rough_delta).clamp(0.05, 1.0);
     let metal = mat.metallic.clamp(0.0, 1.0);
     let spec_pow = (2.0 / (rough * rough) - 1.5).clamp(4.0, 96.0);
 
@@ -125,7 +172,8 @@ pub fn shade_25d(
     g += base[1] * rim + base[1] * mat.emissive * 0.65;
     b += base[2] * rim + base[2] * mat.emissive * 0.65;
 
-    [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]
+    let cap = if allow_hdr { 4.0 } else { 1.0 };
+    [r.clamp(0.0, cap), g.clamp(0.0, cap), b.clamp(0.0, cap)]
 }
 
 #[inline]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax

@@ -33,6 +33,16 @@ pub struct SceneMeta {
     pub bloom: f32,
     #[serde(default = "default_bg")]
     pub background: String,
+    #[serde(default = "default_tonemap")]
+    pub tonemap: String,
+    #[serde(default = "default_one")]
+    pub exposure: f32,
+    #[serde(default)]
+    pub dof: f32,
+    #[serde(default = "default_focus_z")]
+    pub focus_z: f32,
+    #[serde(default = "default_bloom_threshold")]
+    pub bloom_threshold: f32,
 }
 
 impl Default for SceneMeta {
@@ -48,6 +58,11 @@ impl Default for SceneMeta {
             vignette: 0.0,
             bloom: 0.0,
             background: default_bg(),
+            tonemap: default_tonemap(),
+            exposure: 1.0,
+            dof: 0.0,
+            focus_z: default_focus_z(),
+            bloom_threshold: default_bloom_threshold(),
         }
     }
 }
@@ -57,6 +72,12 @@ fn default_style() -> String { "default".to_string() }
 fn default_seed() -> u64 { 42 }
 fn default_ambient() -> f32 { 0.28 }
 fn default_bg() -> String { "#0b1020".to_string() }
+fn default_tonemap() -> String { "none".to_string() }
+fn default_focus_z() -> f32 { 0.5 }
+fn default_bloom_threshold() -> f32 { 0.72 }
+fn default_texture() -> String { "none".to_string() }
+fn default_tex_scale() -> f32 { 8.0 }
+fn default_blend() -> String { "normal".to_string() }
 fn default_one() -> f32 { 1.0 }
 fn default_roughness() -> f32 { 0.45 }
 fn default_elevation() -> f32 { 0.2 }
@@ -114,6 +135,12 @@ pub struct MaterialDef {
     pub opacity: f32,
     #[serde(default = "default_bevel")]
     pub bevel: f32,
+    #[serde(default = "default_texture")]
+    pub texture: String,
+    #[serde(default)]
+    pub bump: f32,
+    #[serde(default = "default_tex_scale")]
+    pub tex_scale: f32,
 }
 
 impl Default for MaterialDef {
@@ -125,6 +152,9 @@ impl Default for MaterialDef {
             emissive: 0.0,
             opacity: 1.0,
             bevel: default_bevel(),
+            texture: default_texture(),
+            bump: 0.0,
+            tex_scale: default_tex_scale(),
         }
     }
 }
@@ -218,6 +248,8 @@ pub struct NodeDef {
     pub label: String,
     #[serde(default = "default_one")]
     pub visible: f32,
+    #[serde(default = "default_blend")]
+    pub blend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -257,6 +289,10 @@ impl SceneGraph {
         check_finite("meta.grain", self.meta.grain)?;
         check_finite("meta.vignette", self.meta.vignette)?;
         check_finite("meta.bloom", self.meta.bloom)?;
+        check_finite("meta.exposure", self.meta.exposure)?;
+        check_finite("meta.dof", self.meta.dof)?;
+        check_finite("meta.focus_z", self.meta.focus_z)?;
+        check_finite("meta.bloom_threshold", self.meta.bloom_threshold)?;
 
         for m in &self.materials {
             check_finite("material.roughness", m.roughness)?;
@@ -265,6 +301,8 @@ impl SceneGraph {
             check_finite("material.emissive", m.emissive)?;
             check_finite("material.opacity", m.opacity)?;
             check_finite("material.bevel", m.bevel)?;
+            check_finite("material.bump", m.bump)?;
+            check_finite("material.tex_scale", m.tex_scale)?;
         }
         for l in &self.lights {
             check_finite("light.x", l.x)?;

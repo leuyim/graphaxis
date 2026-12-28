@@ -175,6 +175,15 @@ def export_svg(scene: SceneGraph, width: int | None = None, height: int | None =
                 f'<path id="{safe_id}" d="M {x1:.1f} {y1:.1f} Q {qx:.1f} {qy:.1f} {x2:.1f} {y2:.1f}" '
                 f'fill="none" stroke="{fill_hex}" stroke-width="{sw:.1f}" stroke-linecap="round" stroke-opacity="{alpha:.3f}"/>'
             )
+        elif n.type == "diffusion_curve":
+            x1, y1 = to_px(tx + _safe_num(p.get("ax", -0.4), -0.4) * sx, ty + _safe_num(p.get("ay", 0.0), 0.0) * sy)
+            qx, qy = to_px(tx + _safe_num(p.get("bx", 0.0), 0.0) * sx, ty + _safe_num(p.get("by", 0.35), 0.35) * sy)
+            x2, y2 = to_px(tx + _safe_num(p.get("cx", 0.4), 0.4) * sx, ty + _safe_num(p.get("cy", 0.0), 0.0) * sy)
+            sw = _safe_pos(p.get("blur", 0.28), 0.28) * 0.5 * min(sx, sy) * scale_px
+            body.append(
+                f'<path id="{safe_id}" d="M {x1:.1f} {y1:.1f} Q {qx:.1f} {qy:.1f} {x2:.1f} {y2:.1f}" '
+                f'fill="none" stroke="{fill_ref}" stroke-width="{sw:.1f}" stroke-linecap="round" stroke-opacity="{alpha * 0.55:.3f}"/>'
+            )
         elif n.type == "sdf_polygon":
             verts = p.get("points", [])
             if isinstance(verts, list) and len(verts) >= 3:

@@ -1,0 +1,33 @@
+id: studio_cinema
+version: "1.0.0"
+name: "Cinema HDR, Procedural PBR & Diffusion Curves"
+description: "Cinematic ACES HDR rendering, separable bloom, bokeh DoF, layer blend modes, procedural PBR surface textures (leather, metal, marble, carbon, water, wood, fabric), and smooth diffusion curves."
+license: MIT
+style_dna:
+  preset: cinematic_3d
+  palette_hints: ["#040b14", "#0f2942", "#0ea5e9", "#f59e0b", "#f8fafc", "#1e293b"]
+  ambient: 0.30
+  grain: 0.008
+  vignette: 0.18
+  bloom: 0.35
+directives:
+  - "Enable META tonemap=aces exposure=1.05 bloom=0.35 for dramatic studio highlights without clipping."
+  - "Use diffusion_curve(ax,ay,bx,by,cx,cy,fill,fill2,blur) for organic studio gradients behind hero subjects."
+  - "Assign procedural textures (tex=leather|metal|marble|carbon|water|wood|fabric,bump=0.3..0.6) in M directives for tactile realism."
+  - "Use blend=add or blend=screen for glowing rim accents, halos, and specular flares; blend=multiply for grounded shadows."
+  - "Use META dof=0.25 focus_z=0.5 to softly blur background planes while keeping the hero sharp."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.80
+  max_occluded_ratio: 0.25
+macros:
+  - name: diffusion_backdrop
+    file: macros/diffusion_backdrop.gax
+    description: "Organic two-sided diffusion curve lighting wash behind a hero subject"
+  - name: cinematic_glow
+    file: macros/cinematic_glow.gax
+    description: "Additive emissive sdf_ring halo tuned for ACES HDR bloom"
+exemplars:
+  - id: cinematic_product
+    file: exemplars/cinematic_product.gax
+    tags: ["cinema", "hdr", "aces", "bloom", "dof", "leather", "metal", "product", "diffusion", "studio", "wow"]

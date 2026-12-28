@@ -124,7 +124,7 @@ def _find_occluders(node: Any, result: RenderResult) -> list[str]:
             samples.extend([(cx, cy), (ax, ay), (bx, by)])
         except (TypeError, ValueError):
             samples.append((cx, cy))
-    elif node.type == "bezier":
+    elif node.type in ("bezier", "diffusion_curve"):
         try:
             ax, ay = float(p.get("ax", -0.3)) + tx, float(p.get("ay", -0.1)) + ty
             bx, by = float(p.get("bx", 0.0)) + tx, float(p.get("by", 0.25)) + ty

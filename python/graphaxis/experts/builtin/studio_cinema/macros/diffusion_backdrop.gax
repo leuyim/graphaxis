@@ -1,0 +1,1 @@
+N {{id}} z={{z}} type=diffusion_curve ax=-0.9 ay={{ay}} bx=0.0 by={{by}} cx=0.9 cy={{cy}} fill={{color1}} fill2={{color2}} blur={{blur}} blend=screen mat=0

@@ -5,6 +5,7 @@ pub mod gpu_backend;
 pub mod ir;
 pub mod layout;
 pub mod lighting;
+pub mod postfx;
 pub mod primitives;
 
 pub use gpu_backend::{probe_gpu_devices, GpuAdapterInfo};

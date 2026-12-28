@@ -126,7 +126,7 @@ fn apply_domain_ops(mut p: Vec2, node: &ResolvedNode) -> Vec2 {
 }
 
 #[inline]
-fn world_to_local(node: &ResolvedNode, wp: Vec2) -> Vec2 {
+pub fn world_to_local(node: &ResolvedNode, wp: Vec2) -> Vec2 {
     let mp = if node.mirror_x { Vec2::new(wp.x.abs(), wp.y) } else { wp };
     apply_domain_ops(node.inv_world.apply(mp), node)
 }
@@ -353,4 +353,133 @@ pub fn eval_noise_field(node: &ResolvedNode, wp: Vec2) -> f32 {
         }
     };
     v.clamp(0.0, 1.0)
+}
+
+/// Evaluates procedural PBR surface modulation: returns `(albedo_mul, rough_delta, height)`.
+#[inline]
+pub fn eval_procedural_surface(tex_id: u8, lp: Vec2, scale: f32, seed: f32) -> (f32, f32, f32) {
+    let s = scale.max(0.5);
+    let x = lp.x * s;
+    let y = lp.y * s;
+    match tex_id {
+        1 => {
+            // Leather: pebbled cellular relief
+            let ix = x.floor();
+            let iy = y.floor();
+            let fx = x - ix;
+            let fy = y - iy;
+            let mut min_d = 2.0f32;
+            for oy in -1..=1 {
+                for ox in -1..=1 {
+                    let cx = ix + ox as f32;
+                    let cy = iy + oy as f32;
+                    let jx = hash21(cx, cy, seed) * 0.72 + 0.14;
+                    let jy = hash21(cx + 19.3, cy + 7.1, seed) * 0.72 + 0.14;
+                    let dx = ox as f32 + jx - fx;
+                    let dy = oy as f32 + jy - fy;
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d < min_d {
+                        min_d = d;
+                    }
+                }
+            }
+            let grain = fbm2d(x * 2.2, y * 2.2, 2, seed + 3.0) * 0.15;
+            let h = (1.0 - min_d.clamp(0.0, 1.0)).powf(0.65) + grain;
+            (0.86 + h * 0.22, (0.5 - h) * 0.18, h)
+        }
+        2 => {
+            // Brushed metal: anisotropic horizontal streaks
+            let streak = fbm2d(x * 0.35, y * 14.0, 3, seed);
+            let micro = hash21(x * 2.0, y * 26.0, seed) * 0.18;
+            let h = streak * 0.8 + micro;
+            (0.88 + h * 0.24, (0.5 - h) * 0.22, h)
+        }
+        3 => {
+            // Marble: domain-warped FBM veins
+            let warp = fbm2d(x * 0.65, y * 0.65, 4, seed) * 3.2;
+            let vein = ((x * 1.15 + y * 0.55 + warp).sin() * 0.5 + 0.5).powf(0.45);
+            let h = vein;
+            (0.76 + vein * 0.30, (1.0 - vein) * 0.14, h)
+        }
+        4 => {
+            // Carbon fiber: diagonal twill weave
+            let u = (x + y * 0.12).fract().abs();
+            let v = (y - x * 0.12).fract().abs();
+            let checker = ((x.floor() as i32 + y.floor() as i32) & 1) == 0;
+            let h = if checker {
+                (u * std::f32::consts::PI).sin().clamp(0.0, 1.0)
+            } else {
+                (v * std::f32::consts::PI).sin().clamp(0.0, 1.0)
+            };
+            (0.78 + h * 0.32, (0.5 - h) * 0.24, h)
+        }
+        5 => {
+            // Water: multi-frequency caustic ripples
+            let w1 = fbm2d(x * 0.85, y * 0.85, 3, seed);
+            let w2 = ((x * 2.2 + w1 * 4.5).sin() * (y * 2.0 - w1 * 3.8).cos()) * 0.5 + 0.5;
+            let h = w1 * 0.55 + w2 * 0.45;
+            (0.88 + h * 0.26, -0.10 * h, h)
+        }
+        6 => {
+            // Wood: concentric warped rings
+            let warp = fbm2d(x * 0.45, y * 0.18, 3, seed) * 2.4;
+            let rings = ((x * 1.8 + warp) * std::f32::consts::PI).sin() * 0.5 + 0.5;
+            let h = rings;
+            (0.72 + rings * 0.36, (0.5 - rings) * 0.16, h)
+        }
+        7 => {
+            // Fabric: crosshatch linen weave
+            let wx = (x * std::f32::consts::PI * 2.0).sin() * 0.5 + 0.5;
+            let wy = (y * std::f32::consts::PI * 2.0).sin() * 0.5 + 0.5;
+            let h = (wx * 0.55 + wy * 0.45).clamp(0.0, 1.0);
+            (0.84 + h * 0.24, 0.12 + (1.0 - h) * 0.10, h)
+        }
+        _ => (1.0, 0.0, 0.0),
+    }
+}
+
+/// Evaluates a Rustorizer-style diffusion curve returning `(influence, side_t)`.
+/// `side_t` smoothly interpolates from `0.0` (fill / left side) to `1.0` (fill2 / right side).
+#[inline]
+pub fn eval_diffusion_curve(node: &ResolvedNode, wp: Vec2) -> (f32, f32) {
+    let lp = world_to_local(node, wp);
+    let ax = node.p[0];
+    let ay = node.p[1];
+    let bx = node.p[2];
+    let by = node.p[3];
+    let cx = node.p[4];
+    let cy = node.p[5];
+    let blur = node.p[6].max(0.02);
+
+    const SEGMENTS: usize = 16;
+    let mut min_d = 1e6f32;
+    let mut best_signed = 0.0f32;
+    let mut px = ax;
+    let mut py = ay;
+    for i in 1..=SEGMENTS {
+        let t = i as f32 / SEGMENTS as f32;
+        let u = 1.0 - t;
+        let nx = u * u * ax + 2.0 * u * t * bx + t * t * cx;
+        let ny = u * u * ay + 2.0 * u * t * by + t * t * cy;
+        let ex = nx - px;
+        let ey = ny - py;
+        let apx = lp.x - px;
+        let apy = lp.y - py;
+        let denom = (ex * ex + ey * ey).max(1e-8);
+        let h = ((apx * ex + apy * ey) / denom).clamp(0.0, 1.0);
+        let dx = apx - ex * h;
+        let dy = apy - ey * h;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d < min_d {
+            min_d = d;
+            let cross = ex * apy - ey * apx;
+            best_signed = if cross >= 0.0 { d } else { -d };
+        }
+        px = nx;
+        py = ny;
+    }
+    let w_dist = min_d * node.scale_est;
+    let influence = (-(w_dist * w_dist) / (blur * blur)).exp().clamp(0.0, 1.0);
+    let side_t = smoothstep(-blur * 0.45, blur * 0.45, best_signed * node.scale_est);
+    (influence, side_t)
 }

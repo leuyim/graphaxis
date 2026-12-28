@@ -30,6 +30,8 @@ pub struct ResolvedNode {
     pub p: [f32; 8],
     pub poly_verts: Vec<[f32; 2]>,
     pub visible: bool,
+    pub blend_mode: u8, // 0=normal, 1=multiply, 2=screen, 3=overlay, 4=add, 5=soft_light
+    pub tex_id: u8,     // 0=none, 1=leather, 2=metal, 3=marble, 4=carbon, 5=water, 6=wood, 7=fabric
 }
 
 pub struct ResolvedScene {
@@ -249,7 +251,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
     const KNOWN_KINDS: &[&str] = &[
         "bg_grad", "sdf_circle", "sdf_box", "sdf_rbox", "sdf_capsule",
         "sdf_ellipse", "sdf_star", "sdf_polygon", "bezier", "gaussian2d",
-        "fbm_ridge", "noise_field", "text", "sdf_ring", "sdf_arc",
+        "fbm_ridge", "noise_field", "text", "sdf_ring", "sdf_arc", "diffusion_curve",
     ];
 
     let mut nodes_out = Vec::with_capacity(working.nodes.len());
@@ -257,7 +259,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
         let mut node_visible = n.visible > 0.0;
         if !KNOWN_KINDS.contains(&n.kind.as_str()) {
             warnings.push(format!(
-                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text, sdf_ring, sdf_arc.",
+                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text, sdf_ring, sdf_arc, diffusion_curve.",
                 n.id, n.kind
             ));
             node_visible = false;
@@ -401,6 +403,15 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
                 p[5] = param_f32(n, "cy", -0.1);
                 p[6] = param_f32(n, "width", 0.03).max(1e-4);
             }
+            "diffusion_curve" => {
+                p[0] = param_f32(n, "ax", -0.4);
+                p[1] = param_f32(n, "ay", 0.0);
+                p[2] = param_f32(n, "bx", 0.0);
+                p[3] = param_f32(n, "by", 0.35);
+                p[4] = param_f32(n, "cx", 0.4);
+                p[5] = param_f32(n, "cy", 0.0);
+                p[6] = param_f32(n, "blur", 0.28).clamp(0.02, 2.0);
+            }
             "gaussian2d" => {
                 p[0] = param_f32(n, "sx", 0.25).max(1e-3);
                 p[1] = param_f32(n, "sy", 0.25).max(1e-3);
@@ -444,6 +455,25 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
             n.grad_angle_deg
         };
 
+        let blend_mode = match n.blend.trim().to_ascii_lowercase().as_str() {
+            "multiply" => 1,
+            "screen" => 2,
+            "overlay" => 3,
+            "add" | "linear_dodge" => 4,
+            "soft_light" => 5,
+            _ => 0,
+        };
+        let tex_id = match material.texture.trim().to_ascii_lowercase().as_str() {
+            "leather" => 1,
+            "metal" => 2,
+            "marble" => 3,
+            "carbon" => 4,
+            "water" => 5,
+            "wood" => 6,
+            "fabric" => 7,
+            _ => 0,
+        };
+
         nodes_out.push(ResolvedNode {
             mask_id: (idx + 1) as u32,
             id: n.id.clone(),
@@ -467,6 +497,8 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
             p,
             poly_verts,
             visible: node_visible,
+            blend_mode,
+            tex_id,
         });
     }
 

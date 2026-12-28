@@ -136,6 +136,9 @@ def parse_gax(text: str) -> SceneGraph:
                     "emissive": kv.get("emissive", kv.get("emis", 0.0)),
                     "opacity": kv.get("opacity", kv.get("alpha", 1.0)),
                     "bevel": kv.get("bevel", 0.04),
+                    "texture": str(kv.get("texture", kv.get("tex", "none"))).strip().lower(),
+                    "bump": kv.get("bump", 0.0),
+                    "tex_scale": kv.get("tex_scale", 8.0),
                 }
                 materials_map[idx] = MaterialDef(**mapped)
         elif head == "L":
@@ -175,6 +178,7 @@ def parse_gax(text: str) -> SceneGraph:
             softness = _safe_float(kv.pop("softness", kv.pop("soft", 0.008)), "softness", lineno)
             label = str(kv.pop("label", ""))
             visible = _safe_float(kv.pop("visible", 1.0), "visible", lineno)
+            blend = str(kv.pop("blend", "normal")).strip().lower()
 
             tr_kwargs: dict[str, Any] = {
                 "tx": _safe_float(kv.pop("tx", 0.0), "tx", lineno),
@@ -247,6 +251,7 @@ def parse_gax(text: str) -> SceneGraph:
                     softness=softness,
                     label=label,
                     visible=visible,
+                    blend=blend,
                 )
             )
         else:
@@ -292,19 +297,45 @@ def load_scene(path_or_text: str | Path) -> SceneGraph:
 def scene_to_gax(scene: SceneGraph) -> str:
     lines: list[str] = []
     m = scene.meta
-    lines.append(
-        f"META title={_quote_str(m.title)} width={m.width} height={m.height} style={m.style} "
-        f"seed={m.seed} ambient={m.ambient:.6g} grain={m.grain:.6g} "
-        f"vignette={m.vignette:.6g} bloom={m.bloom:.6g} background={m.background}"
-    )
+    meta_toks = [
+        f"META title={_quote_str(m.title)}",
+        f"width={m.width}",
+        f"height={m.height}",
+        f"style={m.style}",
+        f"seed={m.seed}",
+        f"ambient={m.ambient:.6g}",
+        f"grain={m.grain:.6g}",
+        f"vignette={m.vignette:.6g}",
+        f"bloom={m.bloom:.6g}",
+        f"background={m.background}",
+    ]
+    if m.tonemap and m.tonemap != "none":
+        meta_toks.append(f"tonemap={m.tonemap}")
+    if abs(m.exposure - 1.0) > 1e-6:
+        meta_toks.append(f"exposure={m.exposure:.6g}")
+    if m.dof > 0.0:
+        meta_toks.append(f"dof={m.dof:.6g}")
+    if abs(m.focus_z - 0.5) > 1e-6:
+        meta_toks.append(f"focus_z={m.focus_z:.6g}")
+    if abs(m.bloom_threshold - 0.72) > 1e-6:
+        meta_toks.append(f"bloom_threshold={m.bloom_threshold:.6g}")
+    lines.append(" ".join(meta_toks))
     if scene.palette:
         lines.append("P " + " ".join(f"{i}:{c}" for i, c in enumerate(scene.palette)))
     if scene.materials:
-        parts = [
-            f"{i}:rough={mat.roughness:.6g},metal={mat.metallic:.6g},elev={mat.elevation:.6g},"
-            f"emissive={mat.emissive:.6g},opacity={mat.opacity:.6g},bevel={mat.bevel:.6g}"
-            for i, mat in enumerate(scene.materials)
-        ]
+        parts = []
+        for i, mat in enumerate(scene.materials):
+            mp = (
+                f"{i}:rough={mat.roughness:.6g},metal={mat.metallic:.6g},elev={mat.elevation:.6g},"
+                f"emissive={mat.emissive:.6g},opacity={mat.opacity:.6g},bevel={mat.bevel:.6g}"
+            )
+            if mat.texture and mat.texture != "none":
+                mp += f",tex={mat.texture}"
+            if mat.bump != 0.0:
+                mp += f",bump={mat.bump:.6g}"
+            if abs(mat.tex_scale - 8.0) > 1e-6:
+                mp += f",tex_scale={mat.tex_scale:.6g}"
+            parts.append(mp)
         lines.append("M " + " ".join(parts))
     if scene.lights:
         parts = [
@@ -345,6 +376,8 @@ def scene_to_gax(scene: SceneGraph) -> str:
             toks.append(f"label={_quote_str(n.label)}")
         if n.visible != 1.0:
             toks.append(f"visible={n.visible:.6g}")
+        if n.blend and n.blend != "normal":
+            toks.append(f"blend={n.blend}")
         if n.csg is not None:
             if n.csg.op and n.csg.op != "none":
                 toks.append(f"csg={n.csg.op}")
