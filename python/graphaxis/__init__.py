@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
 from .ir.patch import apply_patch
-from .ir.schema import SceneGraph
+from .ir.schema import KNOWN_PRIMITIVES, SceneGraph, gax_syntax_reference
 from .engine.router import GraphAxisEngine, RenderResult
 from .engine.svg_import import SvgImportResult, import_svg_file, svg_to_graph, svg_to_macro_gax
 from .img2graph import (
@@ -48,6 +48,8 @@ from .llm import AgenticGraphGenerator, GenerationOutcome, LLMClient, LLMConfig
 
 __all__ = [
     "__version__",
+    "KNOWN_PRIMITIVES",
+    "gax_syntax_reference",
     "GraphAxisEngine",
     "RenderResult",
     "SceneGraph",

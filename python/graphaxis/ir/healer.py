@@ -7,7 +7,7 @@ import math
 import re
 from typing import Any
 
-from .schema import SceneGraph
+from .schema import KNOWN_PRIMITIVES, SceneGraph
 
 _FENCE_SEARCH_RE = re.compile(r"```(?:gax|json|yaml|text)?\s*\r?\n(.*?)\r?\n\s*```", re.DOTALL | re.IGNORECASE)
 _HEX3_RE = re.compile(r"^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$")
@@ -16,22 +16,34 @@ _GAX_HEADS = {"META", "P", "M", "L", "N"}
 PRIMITIVE_ALIASES: dict[str, str] = {
     "circle": "sdf_circle",
     "disc": "sdf_circle",
+    "sdf_disc": "sdf_circle",
     "box": "sdf_box",
     "rect": "sdf_box",
+    "sdf_rect": "sdf_box",
     "rectangle": "sdf_box",
+    "sdf_rectangle": "sdf_box",
     "rbox": "sdf_rbox",
     "rounded_box": "sdf_rbox",
+    "sdf_rounded_box": "sdf_rbox",
     "rounded_rect": "sdf_rbox",
+    "sdf_rounded_rect": "sdf_rbox",
     "card": "sdf_rbox",
     "capsule": "sdf_capsule",
     "line": "sdf_capsule",
+    "sdf_line": "sdf_capsule",
+    "sdf_segment": "sdf_capsule",
     "ellipse": "sdf_ellipse",
     "oval": "sdf_ellipse",
+    "sdf_oval": "sdf_ellipse",
     "star": "sdf_star",
     "polygon": "sdf_polygon",
     "poly": "sdf_polygon",
+    "sdf_poly": "sdf_polygon",
     "curve": "bezier",
+    "sdf_bezier": "bezier",
+    "sdf_curve": "bezier",
     "gaussian": "gaussian2d",
+    "sdf_gaussian": "gaussian2d",
     "splat": "gaussian2d",
     "gradient": "bg_grad",
     "backdrop": "bg_grad",
@@ -49,6 +61,9 @@ PARAM_ALIASES: dict[str, str] = {
     "round": "corner",
     "corner_radius": "corner",
     "pts": "points",
+    "sides": "points",
+    "n_points": "points",
+    "vertices": "points",
     "text": "content",
     "stroke": "width",
     "stroke_width": "width",
@@ -127,6 +142,11 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                 n["type"] = canonical
                 warnings.append(f"Mapped primitive alias '{ntype}' -> '{canonical}' on '{n.get('id')}'.")
                 ntype = canonical
+            elif ntype and ntype not in KNOWN_PRIMITIVES:
+                warnings.append(
+                    f"Unknown primitive '{ntype}' on '{n.get('id')}'. "
+                    f"Valid primitives: {', '.join(sorted(KNOWN_PRIMITIVES))}."
+                )
 
             tr = n.setdefault("transform", {})
             if isinstance(tr, dict):

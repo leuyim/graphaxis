@@ -32,6 +32,23 @@ KNOWN_PRIMITIVES = {
 }
 
 
+def gax_syntax_reference() -> str:
+    """Return a compact, canonical `.gax` IR grammar reference for LLMs and agents."""
+    return (
+        "GAX IR (Cartesian [-1,1], y-up, higher z draws ON TOP — place rims/borders below foreground z):\n"
+        "Directives: META width= height= background= | P 0:#hex ... | "
+        "M 0:rough=,metal=,elev=,opacity=,bevel= | "
+        "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
+        "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= softness=\n"
+        "Primitives (13): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_box(w,h), "
+        "sdf_rbox(w,h,corner), sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), "
+        "sdf_star(r,inner,points), sdf_polygon(points=[[x,y],...]), "
+        "bezier(p0,p1,p2,width), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
+        "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, "
+        "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=."
+    )
+
+
 def _check_finite(v: float, name: str) -> float:
     if not math.isfinite(v):
         raise ValueError(f"Non-finite float in {name}: {v}")

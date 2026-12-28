@@ -250,7 +250,10 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
     for (idx, n) in working.nodes.iter().enumerate() {
         let mut node_visible = n.visible > 0.0;
         if !KNOWN_KINDS.contains(&n.kind.as_str()) {
-            warnings.push(format!("Node '{}' has unknown primitive type '{}'; skipped.", n.id, n.kind));
+            warnings.push(format!(
+                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text.",
+                n.id, n.kind
+            ));
             node_visible = false;
         }
         let world = world_cache[idx].unwrap_or(Mat3::IDENTITY);

@@ -106,6 +106,89 @@ def _dominant_colors(rgba: np.ndarray, k: int = 5) -> list[str]:
     return [f"#{int(vals[i, 0]):02x}{int(vals[i, 1]):02x}{int(vals[i, 2]):02x}" for i in top_idx]
 
 
+def _find_occluders(node: Any, result: RenderResult) -> list[str]:
+    """Identify higher-or-equal z foreground nodes covering an occluded node's sample points."""
+    w, h = result.width, result.height
+    aspect = w / max(h, 1)
+    p = node.params if isinstance(node.params, dict) else {}
+    tx = float(node.transform.tx)
+    ty = float(node.transform.ty)
+
+    cx, cy = tx, ty
+    samples: list[tuple[float, float]] = []
+    if node.type == "sdf_capsule":
+        try:
+            ax, ay = float(p.get("ax", tx)), float(p.get("ay", ty))
+            bx, by = float(p.get("bx", tx)), float(p.get("by", ty))
+            cx, cy = (ax + bx) * 0.5, (ay + by) * 0.5
+            samples.extend([(cx, cy), (ax, ay), (bx, by)])
+        except (TypeError, ValueError):
+            samples.append((cx, cy))
+    elif node.type == "sdf_polygon" and isinstance(p.get("points"), list) and p["points"]:
+        pts: list[tuple[float, float]] = []
+        for item in p["points"]:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                try:
+                    pts.append((float(item[0]) + tx, float(item[1]) + ty))
+                except (TypeError, ValueError):
+                    pass
+        if pts:
+            cx = sum(pt[0] for pt in pts) / len(pts)
+            cy = sum(pt[1] for pt in pts) / len(pts)
+            samples.append((cx, cy))
+            for pt in pts[:4]:
+                samples.append(pt)
+        else:
+            samples.append((cx, cy))
+    else:
+        samples.append((cx, cy))
+        if node.type in ("sdf_circle", "sdf_star"):
+            try:
+                r = abs(float(p.get("r", 0.0)))
+                if r > 0.0:
+                    off = 0.5 * r
+                    samples.extend([(cx + off, cy), (cx - off, cy), (cx, cy + off), (cx, cy - off)])
+            except (TypeError, ValueError):
+                pass
+        elif node.type in ("sdf_box", "sdf_rbox"):
+            try:
+                bw = abs(float(p.get("w", 0.0)))
+                bh = abs(float(p.get("h", 0.0)))
+                if bw > 0.0 and bh > 0.0:
+                    ox, oy = 0.25 * bw, 0.25 * bh
+                    samples.extend([(cx + ox, cy), (cx - ox, cy), (cx, cy + oy), (cx, cy - oy)])
+            except (TypeError, ValueError):
+                pass
+        elif node.type == "sdf_ellipse":
+            try:
+                rx = abs(float(p.get("rx", 0.0)))
+                ry = abs(float(p.get("ry", 0.0)))
+                if rx > 0.0 and ry > 0.0:
+                    samples.extend([(cx + 0.5 * rx, cy), (cx - 0.5 * rx, cy), (cx, cy + 0.5 * ry), (cx, cy - 0.5 * ry)])
+            except (TypeError, ValueError):
+                pass
+
+    occluders: list[str] = []
+    seen: set[str] = set()
+    n_nodes = len(result.scene.nodes)
+    for sx, sy in samples:
+        px = int((sx / aspect + 1.0) * 0.5 * w)
+        py = int((1.0 - sy) * 0.5 * h)
+        if not (0 <= px < w and 0 <= py < h):
+            continue
+        winner_idx = int(result.masks[py, px])
+        if 1 <= winner_idx <= n_nodes:
+            winner = result.scene.nodes[winner_idx - 1]
+            if winner.id != node.id and winner.type != "bg_grad" and winner.z >= node.z:
+                label = f"{winner.id} (z={winner.z:g})"
+                if label not in seen:
+                    seen.add(label)
+                    occluders.append(label)
+                    if len(occluders) >= 4:
+                        break
+    return occluders
+
+
 def analyze_render(result: RenderResult) -> AuditReport:
     """Enrich a RenderResult's AuditReport with exact bboxes, spatial relations, and symmetry."""
     audit = result.audit.model_copy(deep=True)
@@ -114,6 +197,8 @@ def analyze_render(result: RenderResult) -> AuditReport:
 
     for na in audit.node_audits:
         node = result.scene.nodes[na.node_index - 1]
+        if na.occluded:
+            na.occluded_by = _find_occluders(node, result)
         if na.visible_pixels == 0 or node.type == "bg_grad":
             continue
         mb = result.masks == na.node_index
@@ -189,7 +274,14 @@ def summarize_for_llm(audit: AuditReport) -> str:
         lines.append(f"- Edge-clipped nodes: {', '.join(clipped)}")
     for na in audit.node_audits:
         if na.occluded:
-            lines.append(f"- ISSUE: node '{na.node_id}' ({na.primitive}) is fully occluded/invisible.")
+            if na.occluded_by:
+                lines.append(
+                    f"- ISSUE: node '{na.node_id}' ({na.primitive}) is fully occluded by: {', '.join(na.occluded_by)}."
+                )
+            else:
+                lines.append(
+                    f"- ISSUE: node '{na.node_id}' ({na.primitive}) is fully occluded/out-of-frame."
+                )
         if na.contrast_ratio is not None and na.contrast_ratio < 4.5:
             lines.append(f"- ISSUE: text '{na.node_id}' has low WCAG contrast ({na.contrast_ratio:.2f} < 4.5).")
     key_rels = [r for r in audit.relations if r.relation in ("inside", "above", "below", "left_of", "right_of")][:8]

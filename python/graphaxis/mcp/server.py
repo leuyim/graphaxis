@@ -18,7 +18,7 @@ from ..engine.router import GraphAxisEngine
 from ..engine.svg_import import svg_to_graph
 from ..experts import ExpertRegistry, stack_experts
 from ..img2graph import image_to_graph
-from ..ir import apply_patch, heal_scene, scene_to_gax
+from ..ir import apply_patch, gax_syntax_reference, heal_scene, scene_to_gax
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
@@ -206,8 +206,11 @@ class GraphAxisMCPServer:
                 "score": ver.score,
                 "render_ms": audit.render_ms,
                 "device": audit.render_device,
+                "warnings": res.warnings[:8],
                 "svg": res.svg,
             }
+            if res.warnings or not ver.passed:
+                payload["syntax_reference"] = gax_syntax_reference()
             return {
                 "content": [
                     {"type": "text", "text": json.dumps(payload, indent=2)},
@@ -227,9 +230,19 @@ class GraphAxisMCPServer:
                 height=_safe_int_param(args.get("height"), "height", 512, 16, 4096),
             )
             audit = analyze_render(res)
+            ver = DualVerifier().verify(res)
+            patch_payload: dict[str, Any] = {
+                "gax": scene_to_gax(patched),
+                "summary": summarize_for_llm(audit),
+                "passed": ver.passed,
+                "score": ver.score,
+                "warnings": res.warnings[:8],
+            }
+            if res.warnings or not ver.passed:
+                patch_payload["syntax_reference"] = gax_syntax_reference()
             return {
                 "content": [
-                    {"type": "text", "text": json.dumps({"gax": scene_to_gax(patched), "summary": summarize_for_llm(audit)}, indent=2)},
+                    {"type": "text", "text": json.dumps(patch_payload, indent=2)},
                     {"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"},
                 ],
                 "isError": False,
@@ -307,12 +320,21 @@ class GraphAxisMCPServer:
             if specs:
                 stacked = stack_experts(list(specs), self.registry)
                 ctx = stacked.build_llm_context(str(args.get("prompt", "")), memory_store=self.store)
+                ctx = f"{ctx}\n\n{gax_syntax_reference()}"
                 return {"content": [{"type": "text", "text": ctx}], "isError": False}
             listing = [
                 {"id": e.manifest.id, "name": e.manifest.name, "macros": sorted(e.macros.keys()), "exemplars": sorted(e.exemplars.keys())}
                 for e in self.registry.list_experts()
             ]
-            return {"content": [{"type": "text", "text": json.dumps(listing, indent=2)}], "isError": False}
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps({"experts": listing, "syntax_reference": gax_syntax_reference()}, indent=2),
+                    }
+                ],
+                "isError": False,
+            }
 
         if name == "svg_to_gax":
             svg_raw = args.get("svg")

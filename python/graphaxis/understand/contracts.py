@@ -22,6 +22,7 @@ class NodeAudit(BaseModel):
     visible_pixels: int = 0
     total_estimated_pixels: int = 0
     occluded: bool = False
+    occluded_by: list[str] = Field(default_factory=list)
     out_of_bounds: bool = False
     bbox_cartesian: Optional[list[float]] = None  # [min_x, min_y, max_x, max_y]
     contrast_ratio: Optional[float] = None

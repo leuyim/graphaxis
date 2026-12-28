@@ -89,24 +89,34 @@ class DualVerifier:
         if audit.nodes_total > 0:
             occ_ratio = audit.nodes_occluded / max(audit.nodes_total, 1)
             if occ_ratio > prof["max_occluded_ratio"]:
-                occ_ids = [na.node_id for na in audit.node_audits if na.occluded]
+                occ_labels = [
+                    f"{na.node_id} (by {', '.join(na.occluded_by)})" if na.occluded_by else na.node_id
+                    for na in audit.node_audits
+                    if na.occluded
+                ]
+                occ_str = ", ".join(occ_labels)
                 issues.append(
                     VerificationIssue(
                         code="HIGH_OCCLUSION",
                         severity="error",
-                        message=f"Occluded node ratio {occ_ratio:.2f} exceeds {prof['max_occluded_ratio']:.2f} ({', '.join(occ_ids)}).",
-                        fix_hint=f"Raise z-order or reposition occluded nodes: {', '.join(occ_ids)}.",
+                        message=f"Occluded node ratio {occ_ratio:.2f} exceeds {prof['max_occluded_ratio']:.2f} ({occ_str}).",
+                        fix_hint=f"Raise z-order or reposition occluded nodes (or lower their occluder z): {occ_str}.",
                     )
                 )
                 score -= 0.30
             elif audit.nodes_occluded > 0:
-                occ_ids = [na.node_id for na in audit.node_audits if na.occluded]
+                occ_labels = [
+                    f"{na.node_id} (by {', '.join(na.occluded_by)})" if na.occluded_by else na.node_id
+                    for na in audit.node_audits
+                    if na.occluded
+                ]
+                occ_str = ", ".join(occ_labels)
                 issues.append(
                     VerificationIssue(
                         code="OCCLUDED_NODES",
                         severity="warning",
-                        message=f"Some nodes are occluded: {', '.join(occ_ids)}.",
-                        fix_hint="Check z-index ordering or move hidden nodes.",
+                        message=f"Some nodes are occluded: {occ_str}.",
+                        fix_hint=f"Check z-index ordering (raise occluded node z or lower occluder z): {occ_str}.",
                     )
                 )
                 score -= 0.08 * audit.nodes_occluded
