@@ -1,3 +1,4 @@
+use graphaxis_core::splat2d::{fit_2dgs, render_2dgs, Gaussian2D};
 use graphaxis_core::{probe_gpu_devices, render_scene_auto, SceneGraph};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -65,9 +66,64 @@ fn probe_hardware<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
     Ok(d)
 }
 
+#[pyfunction]
+#[pyo3(signature = (gaussians_json, width, height, bg_rgb=(0.0, 0.0, 0.0), transparent_bg=false))]
+fn render_2dgs_native<'py>(
+    py: Python<'py>,
+    gaussians_json: &str,
+    width: u32,
+    height: u32,
+    bg_rgb: (f32, f32, f32),
+    transparent_bg: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let gaussians: Vec<Gaussian2D> = serde_json::from_str(gaussians_json)
+        .map_err(|e| PyValueError::new_err(format!("Invalid gaussians JSON: {e}")))?;
+    let (rgba, render_ms) = render_2dgs(
+        &gaussians,
+        width,
+        height,
+        [bg_rgb.0, bg_rgb.1, bg_rgb.2],
+        transparent_bg,
+    )
+    .map_err(PyValueError::new_err)?;
+    let d = PyDict::new(py);
+    d.set_item("width", width)?;
+    d.set_item("height", height)?;
+    d.set_item("rgba", PyBytes::new(py, &rgba))?;
+    d.set_item("render_ms", render_ms)?;
+    Ok(d)
+}
+
+#[pyfunction]
+#[pyo3(signature = (rgba, width, height, n_gaussians=1024, steps=80, seed=42))]
+fn fit_2dgs_native<'py>(
+    py: Python<'py>,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    n_gaussians: usize,
+    steps: u32,
+    seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let res = fit_2dgs(rgba, width, height, n_gaussians, steps, seed)
+        .map_err(PyValueError::new_err)?;
+    let gaussians_json = serde_json::to_string(&res.gaussians)
+        .map_err(|e| PyValueError::new_err(format!("Failed serializing gaussians: {e}")))?;
+    let d = PyDict::new(py);
+    d.set_item("gaussians_json", gaussians_json)?;
+    d.set_item("rgba", PyBytes::new(py, &res.rgba))?;
+    d.set_item("background", vec![res.background[0], res.background[1], res.background[2]])?;
+    d.set_item("psnr", res.psnr)?;
+    d.set_item("fit_ms", res.fit_ms)?;
+    d.set_item("steps_run", res.steps_run)?;
+    Ok(d)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_scene, m)?)?;
     m.add_function(wrap_pyfunction!(probe_hardware, m)?)?;
+    m.add_function(wrap_pyfunction!(render_2dgs_native, m)?)?;
+    m.add_function(wrap_pyfunction!(fit_2dgs_native, m)?)?;
     Ok(())
 }

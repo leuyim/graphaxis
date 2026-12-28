@@ -20,7 +20,8 @@ from ..experts import ExpertRegistry, stack_experts
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, gax_syntax_reference, heal_scene, scene_to_gax
 from ..llm.adapter import sanitize_error_message
-from ..memory import GraphMemoryStore
+from ..memory import GraphMemoryStore, VisualAtomStore
+from ..splat2d import fit_image_to_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -131,6 +132,33 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["svg"],
         },
     },
+    {
+        "name": "fit_2dgs",
+        "description": "Fit a base64 image into a resolution-independent pure-Rust 2D Gaussian Splatting atom (0 VRAM).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_b64": {"type": "string"},
+                "n_gaussians": {"type": "integer", "default": 1024},
+                "steps": {"type": "integer", "default": 80},
+                "max_dim": {"type": "integer", "default": 256},
+            },
+            "required": ["image_b64"],
+        },
+    },
+    {
+        "name": "search_visual_atoms",
+        "description": "Search, list, or fetch verified `gax_3d`, `gax_2d`, and `gs2d` visual atoms from Qdrant Visual Atom Store.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "default": ""},
+                "kind": {"type": "string", "enum": ["gax_3d", "gax_2d", "gs2d"]},
+                "atom_id": {"type": "string"},
+                "limit": {"type": "integer", "default": 5},
+            },
+        },
+    },
 ]
 
 
@@ -185,6 +213,7 @@ class GraphAxisMCPServer:
         self.device = device
         self.engine = GraphAxisEngine(device=device)
         self.store = GraphMemoryStore(path=memory_path, url=qdrant_url)
+        self.atom_store = VisualAtomStore(path=memory_path, url=qdrant_url)
         self.registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -377,6 +406,75 @@ class GraphAxisMCPServer:
                 res = self.engine.render(imp.scene, width=w, height=h)
                 content.append({"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"})
             return {"content": content, "isError": False}
+
+        if name == "fit_2dgs":
+            if "image_b64" not in args:
+                raise InvalidParamsError("Tool 'fit_2dgs' requires 'image_b64'.")
+            arr = _decode_img(args["image_b64"])
+            n_g = _safe_int_param(args.get("n_gaussians"), "n_gaussians", 1024, 16, 8192)
+            steps = _safe_int_param(args.get("steps"), "steps", 80, 10, 300)
+            max_dim = _safe_int_param(args.get("max_dim"), "max_dim", 256, 32, 512)
+            atom, preview = fit_image_to_2dgs(arr, n_gaussians=n_g, steps=steps, max_dim=max_dim)
+            payload = {
+                "psnr": atom.psnr,
+                "ssim": atom.ssim,
+                "fit_ms": atom.fit_ms,
+                "n_gaussians": len(atom.gaussians),
+                "atom_json": atom.to_json(indent=None),
+            }
+            return {
+                "content": [
+                    {"type": "text", "text": json.dumps(payload, indent=2)},
+                    {"type": "image", "data": _png_b64(preview), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "search_visual_atoms":
+            atom_id = str(args.get("atom_id") or "").strip()
+            kind = args.get("kind")
+            if kind is not None and kind not in ("gax_3d", "gax_2d", "gs2d"):
+                raise InvalidParamsError("Parameter 'kind' must be one of: gax_3d, gax_2d, gs2d.")
+            if atom_id:
+                atom = self.atom_store.get(atom_id)
+                if atom is None:
+                    return {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": json.dumps(
+                                    {
+                                        "error": f"Atom '{atom_id}' not found.",
+                                        "available": [a["atom_id"] for a in self.atom_store.list_atoms(kind=kind)],
+                                    },
+                                    indent=2,
+                                ),
+                            }
+                        ],
+                        "isError": True,
+                    }
+                content_out: list[dict[str, Any]] = [
+                    {"type": "text", "text": json.dumps(atom.model_dump(), indent=2)}
+                ]
+                if atom.gax:
+                    res = self.engine.render(atom.gax, width=384, height=384)
+                    content_out.append({"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"})
+                return {"content": content_out, "isError": False}
+            query = str(args.get("query") or "")
+            limit = _safe_int_param(args.get("limit"), "limit", 5, 1, 50)
+            hits = self.atom_store.search(query, kind=kind, limit=limit) if query.strip() else self.atom_store.list_atoms(kind=kind)[:limit]
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {"matches": hits, "total_atoms": len(self.atom_store.list_atoms())},
+                            indent=2,
+                        ),
+                    }
+                ],
+                "isError": False,
+            }
 
         raise UnknownToolError(f"Unknown tool '{name}'.")
 

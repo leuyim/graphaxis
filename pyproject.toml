@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "graphaxis"
-version = "0.7.0"
+version = "1.0.0"
 description = "Cartesian, graph-indexed, zero-diffusion graphics engine for LLMs with GPU/CPU dual backends and multi-channel outputs"
 readme = "README.md"
 license = { file = "LICENSE" }

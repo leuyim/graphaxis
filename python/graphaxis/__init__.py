@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.7.0"
+__version__ = "1.0.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
@@ -31,8 +31,16 @@ from .understand import (
 from .memory import (
     GraphMemoryStore,
     MemoryHit,
+    VisualAtom,
+    VisualAtomStore,
     compute_structural_vector,
     compute_text_vector,
+)
+from .splat2d import (
+    GaussianAtom,
+    composite_2dgs_atom,
+    fit_image_to_2dgs,
+    render_2dgs,
 )
 from .experts import (
     ExpertRegistry,
@@ -77,6 +85,12 @@ __all__ = [
     "RefinementSession",
     "GraphMemoryStore",
     "MemoryHit",
+    "VisualAtom",
+    "VisualAtomStore",
+    "GaussianAtom",
+    "fit_image_to_2dgs",
+    "render_2dgs",
+    "composite_2dgs_atom",
     "compute_structural_vector",
     "compute_text_vector",
     "ExpertRegistry",
