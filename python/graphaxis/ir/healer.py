@@ -190,6 +190,34 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                         if alias != "stroke":
                             params[canonical] = params.pop(alias)
                             warnings.append(f"Mapped alias '{alias}' -> '{canonical}' on '{n.get('id')}'.")
+                if ntype == "bezier":
+                    for p_key, (kx, ky) in (("p0", ("ax", "ay")), ("p1", ("bx", "by")), ("p2", ("cx", "cy"))):
+                        pval = params.get(p_key)
+                        if isinstance(pval, (list, tuple)) and len(pval) >= 2:
+                            try:
+                                px_v, py_v = float(pval[0]), float(pval[1])
+                            except (TypeError, ValueError):
+                                continue
+                            params.pop(p_key, None)
+                            params.setdefault(kx, px_v)
+                            params.setdefault(ky, py_v)
+                            warnings.append(f"Unpacked '{p_key}' -> '{kx},{ky}' on '{n.get('id')}'.")
+                    for old_k, new_k in (("x0", "ax"), ("y0", "ay"), ("x1", "bx"), ("y1", "by"), ("x2", "cx"), ("y2", "cy")):
+                        if old_k in params and new_k not in params:
+                            params[new_k] = params.pop(old_k)
+                            warnings.append(f"Mapped alias '{old_k}' -> '{new_k}' on '{n.get('id')}'.")
+                elif ntype == "sdf_capsule":
+                    for p_key, (kx, ky) in (("p0", ("ax", "ay")), ("p1", ("bx", "by"))):
+                        pval = params.get(p_key)
+                        if isinstance(pval, (list, tuple)) and len(pval) >= 2:
+                            try:
+                                px_v, py_v = float(pval[0]), float(pval[1])
+                            except (TypeError, ValueError):
+                                continue
+                            params.pop(p_key, None)
+                            params.setdefault(kx, px_v)
+                            params.setdefault(ky, py_v)
+                            warnings.append(f"Unpacked '{p_key}' -> '{kx},{ky}' on '{n.get('id')}'.")
                 # Clamp negative geometric sizes safely
                 for pos_key in ("r", "w", "h", "rx", "ry"):
                     if pos_key in params and isinstance(params[pos_key], (int, float)) and params[pos_key] <= 0:

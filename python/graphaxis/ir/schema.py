@@ -43,7 +43,7 @@ def gax_syntax_reference() -> str:
         "Primitives (13): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_box(w,h), "
         "sdf_rbox(w,h,corner), sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), "
         "sdf_star(r,inner,points), sdf_polygon(points=[[x,y],...]), "
-        "bezier(p0,p1,p2,width), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
+        "bezier(ax,ay,bx,by,cx,cy,width), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
         "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, "
         "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=."
     )

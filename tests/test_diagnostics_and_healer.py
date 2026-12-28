@@ -22,6 +22,8 @@ def test_gax_syntax_reference_lists_all_primitives():
     for prim in KNOWN_PRIMITIVES:
         assert prim in ref, f"Missing primitive '{prim}' in gax_syntax_reference()"
     assert "higher z draws ON TOP" in ref
+    assert "bezier(ax,ay,bx,by,cx,cy,width)" in ref
+    assert "bezier(p0,p1,p2" not in ref
 
 
 def test_occluded_by_identifies_covering_node_and_resolves_when_reordered():
@@ -103,4 +105,35 @@ N rim z=0.24 type=sdf_circle r=0.553 fill=2
     assert ren_payload["warnings"]
     assert "syntax_reference" in ren_payload
     assert "rim (z=0.24)" in ren_payload["summary"]
-    assert graphaxis.__version__ == "0.3.1"
+    assert graphaxis.__version__ == "0.3.2"
+
+
+def test_healer_unpacks_bezier_and_capsule_point_pairs_and_renders_distinct_curves():
+    raw_gax = """
+META width=256 height=256 style=default
+P 0:#062a1d 1:#9fb6c9 2:#f7fbff
+N bg z=0 type=bg_grad fill=0 fill2=0
+N cost1 z=6 type=bezier fill=1 p0=[0.0,0.25] p1=[0.06,0.35] p2=[0.12,0.45] width=0.02
+N cost2 z=6 type=bezier fill=1 p0=[0.20,0.10] p1=[0.35,0.10] p2=[0.50,0.10] width=0.02
+N cost3 z=6 type=bezier fill=1 x0=-0.50 y0=-0.20 x1=-0.35 y1=-0.30 x2=-0.20 y2=-0.20 width=0.02
+N cap1 z=6 type=sdf_capsule fill=2 p0=[-0.40,0.40] p1=[-0.10,0.40] r=0.02
+"""
+    scene, warnings = heal_scene(raw_gax)
+    by_id = {n.id: n for n in scene.nodes}
+    assert by_id["cost1"].params["ax"] == 0.0 and by_id["cost1"].params["ay"] == 0.25
+    assert by_id["cost1"].params["bx"] == 0.06 and by_id["cost1"].params["by"] == 0.35
+    assert by_id["cost1"].params["cx"] == 0.12 and by_id["cost1"].params["cy"] == 0.45
+    assert "p0" not in by_id["cost1"].params
+    assert by_id["cost3"].params["ax"] == -0.50 and by_id["cost3"].params["cy"] == -0.20
+    assert by_id["cap1"].params["ax"] == -0.40 and by_id["cap1"].params["bx"] == -0.10
+    assert "p0" not in by_id["cap1"].params
+    assert any("Unpacked 'p0'" in w for w in warnings), warnings
+
+    engine = GraphAxisEngine(device="cpu")
+    res = engine.render(scene)
+    audit = analyze_render(res)
+    assert audit.nodes_occluded == 0, audit.node_audits
+    for nid in ("cost1", "cost2", "cost3", "cap1"):
+        na = next(x for x in audit.node_audits if x.node_id == nid)
+        assert na.visible_pixels > 0, na
+

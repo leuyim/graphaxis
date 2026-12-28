@@ -124,6 +124,16 @@ def _find_occluders(node: Any, result: RenderResult) -> list[str]:
             samples.extend([(cx, cy), (ax, ay), (bx, by)])
         except (TypeError, ValueError):
             samples.append((cx, cy))
+    elif node.type == "bezier":
+        try:
+            ax, ay = float(p.get("ax", -0.3)) + tx, float(p.get("ay", -0.1)) + ty
+            bx, by = float(p.get("bx", 0.0)) + tx, float(p.get("by", 0.25)) + ty
+            cx_b, cy_b = float(p.get("cx", 0.3)) + tx, float(p.get("cy", -0.1)) + ty
+            mid_x = 0.25 * ax + 0.5 * bx + 0.25 * cx_b
+            mid_y = 0.25 * ay + 0.5 * by + 0.25 * cy_b
+            samples.extend([(mid_x, mid_y), (ax, ay), (cx_b, cy_b)])
+        except (TypeError, ValueError):
+            samples.append((cx, cy))
     elif node.type == "sdf_polygon" and isinstance(p.get("points"), list) and p["points"]:
         pts: list[tuple[float, float]] = []
         for item in p["points"]:
