@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -111,8 +112,11 @@ def _image_entropy(rgba: np.ndarray) -> float:
     return float(-np.sum(p * np.log2(p)))
 
 
-def probe_devices() -> dict[str, object]:
-    """Probe CPU, Vulkan/WebGPU adapters, and optional NPU/ONNX runtime."""
+_VALID_DEVICES = {"auto", "gpu", "cpu", "npu", "numpy"}
+
+
+@functools.lru_cache(maxsize=1)
+def _probe_devices_cached() -> dict[str, object]:
     info: dict[str, object] = {
         "cpu_cores": os.cpu_count() or 1,
         "native_available": _native is not None,
@@ -130,6 +134,20 @@ def probe_devices() -> dict[str, object]:
     except ImportError:
         info["npu_onnx_providers"] = []
     return info
+
+
+def probe_devices(*, refresh: bool = False) -> dict[str, object]:
+    """Probe CPU, Vulkan/WebGPU adapters, and optional NPU/ONNX runtime (cached)."""
+    if refresh:
+        _probe_devices_cached.cache_clear()
+    return dict(_probe_devices_cached())
+
+
+def validate_device_name(device: str) -> str:
+    dev = (device or "auto").strip().lower()
+    if dev not in _VALID_DEVICES:
+        raise ValueError(f"Unsupported device '{device}'. Expected one of: auto, gpu, cpu, npu, numpy.")
+    return dev
 
 
 class GraphAxisEngine:
@@ -172,8 +190,10 @@ class GraphAxisEngine:
         scene, heal_warnings = heal_scene(scene_or_raw)
         w = int(width or scene.meta.width)
         h = int(height or scene.meta.height)
-        req_dev = (device or self.render_device).lower()
+        req_dev = validate_device_name(device or self.render_device)
         warnings = list(heal_warnings)
+        if not scene.nodes:
+            warnings.append("Scene has no nodes; rendered background only.")
 
         if force_numpy or req_dev == "numpy":
             raw = render_numpy(scene, w, h)
@@ -250,7 +270,7 @@ class GraphAxisEngine:
         entropy = round(_image_entropy(rgba), 3)
         coverage = round(float(np.mean(masks > 0)), 4)
         contrast_min = min(contrasts.values()) if contrasts else None
-        is_blank = entropy < 0.08 and len(scene.nodes) > 0
+        is_blank = (entropy < 0.08 and len(scene.nodes) > 0) or (len(scene.nodes) == 0)
 
         if contrast_min is not None and contrast_min < 3.0:
             warnings.append(f"Low text contrast detected (min WCAG ratio = {contrast_min:.2f}).")
@@ -300,6 +320,7 @@ class GraphAxisEngine:
     ) -> Iterator[RenderResult]:
         """Yield progressive frames adding nodes in ascending painter (z, order) sequence."""
         scene, _ = heal_scene(scene_or_raw)
+        dev = validate_device_name(device or self.render_device)
         order = sorted(range(len(scene.nodes)), key=lambda i: (scene.nodes[i].z, i))
         enabled: set[int] = set()
         for idx in order:
@@ -307,7 +328,7 @@ class GraphAxisEngine:
             step_data = scene.model_dump()
             for i, nd in enumerate(step_data["nodes"]):
                 nd["visible"] = scene.nodes[i].visible if i in enabled else 0.0
-            yield self.render(step_data, width=width, height=height, device=device)
+            yield self.render(step_data, width=width, height=height, device=dev)
 
     def save_timelapse_gif(
         self,

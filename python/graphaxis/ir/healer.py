@@ -1,4 +1,4 @@
-"""Deterministic Auto-Healer for LLM-generated GraphAxis IR."""
+"""Deterministic Auto-Healer for LLM-generated GraphAxis IR (both `.gax` and JSON/dict)."""
 
 from __future__ import annotations
 
@@ -9,32 +9,70 @@ from typing import Any
 
 from .schema import SceneGraph
 
-_FENCE_RE = re.compile(r"^\s*```(?:gax|json|yaml|text)?\s*\r?\n(.*?)\r?\n\s*```\s*$", re.DOTALL | re.IGNORECASE)
+_FENCE_SEARCH_RE = re.compile(r"```(?:gax|json|yaml|text)?\s*\r?\n(.*?)\r?\n\s*```", re.DOTALL | re.IGNORECASE)
 _HEX3_RE = re.compile(r"^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$")
+_GAX_HEADS = {"META", "P", "M", "L", "N"}
 
-PARAM_ALIASES = {
+PRIMITIVE_ALIASES: dict[str, str] = {
+    "circle": "sdf_circle",
+    "disc": "sdf_circle",
+    "box": "sdf_box",
+    "rect": "sdf_box",
+    "rectangle": "sdf_box",
+    "rbox": "sdf_rbox",
+    "rounded_box": "sdf_rbox",
+    "rounded_rect": "sdf_rbox",
+    "card": "sdf_rbox",
+    "capsule": "sdf_capsule",
+    "line": "sdf_capsule",
+    "ellipse": "sdf_ellipse",
+    "oval": "sdf_ellipse",
+    "star": "sdf_star",
+    "polygon": "sdf_polygon",
+    "poly": "sdf_polygon",
+    "curve": "bezier",
+    "gaussian": "gaussian2d",
+    "splat": "gaussian2d",
+    "gradient": "bg_grad",
+    "backdrop": "bg_grad",
+    "mountain": "fbm_ridge",
+    "ridge": "fbm_ridge",
+    "noise": "noise_field",
+    "label": "text",
+}
+
+PARAM_ALIASES: dict[str, str] = {
     "radius": "r",
     "rad": "r",
     "width": "w",
     "height": "h",
-    "rx_box": "w",
     "round": "corner",
     "corner_radius": "corner",
     "pts": "points",
     "text": "content",
     "stroke": "width",
     "stroke_width": "width",
-    "sigma_x": "sx",
-    "sigma_y": "sy",
     "amp_g": "amplitude",
 }
 
 
 def strip_markdown_fences(raw: str) -> str:
+    """Extract fenced code block (even inside conversational prose) or contiguous directive lines."""
     txt = raw.strip()
-    m = _FENCE_RE.match(txt)
+    m = _FENCE_SEARCH_RE.search(txt)
     if m:
         return m.group(1).strip()
+    # If conversational prose surrounds bare .gax lines, extract valid directive lines
+    gax_lines = []
+    for line in txt.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        first = s.split(None, 1)[0].upper()
+        if first in _GAX_HEADS or s.startswith("#"):
+            gax_lines.append(s)
+    if gax_lines and len(gax_lines) < len([l for l in txt.splitlines() if l.strip()]):
+        return "\n".join(gax_lines)
     return txt
 
 
@@ -57,29 +95,9 @@ def _check_no_bad_floats(obj: Any, path: str = "root") -> None:
             _check_no_bad_floats(v, f"{path}[{i}]")
 
 
-def heal_scene(raw_or_scene: SceneGraph | dict[str, Any] | str) -> tuple[SceneGraph, list[str]]:
-    """Normalize common LLM quirks while strictly rejecting unsafe/corrupt graphs."""
-    warnings: list[str] = []
-
-    if isinstance(raw_or_scene, SceneGraph):
-        data = raw_or_scene.model_dump()
-    elif isinstance(raw_or_scene, dict):
-        data = json.loads(json.dumps(raw_or_scene, allow_nan=True))
-    elif isinstance(raw_or_scene, str):
-        cleaned = strip_markdown_fences(raw_or_scene)
-        if cleaned != raw_or_scene.strip():
-            warnings.append("Stripped Markdown code fences from IR input.")
-        if cleaned.lstrip().startswith("{"):
-            data = json.loads(cleaned)
-        else:
-            from .parser import parse_gax
-            return parse_gax(cleaned), warnings
-    else:
-        raise TypeError(f"Unsupported scene input type: {type(raw_or_scene).__name__}")
-
+def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
     _check_no_bad_floats(data)
 
-    # Expand #rgb -> #rrggbb in palette and fills
     palette = data.get("palette", [])
     if isinstance(palette, list):
         new_pal = []
@@ -97,13 +115,19 @@ def heal_scene(raw_or_scene: SceneGraph | dict[str, Any] | str) -> tuple[SceneGr
     if isinstance(meta, dict) and isinstance(meta.get("background"), str):
         meta["background"] = expand_hex(meta["background"])
 
-    # Normalize nodes
     nodes = data.get("nodes", [])
     if isinstance(nodes, list):
         max_abs_pos = 0.0
         for n in nodes:
             if not isinstance(n, dict):
                 continue
+            ntype = str(n.get("type", "")).strip()
+            if ntype in PRIMITIVE_ALIASES:
+                canonical = PRIMITIVE_ALIASES[ntype]
+                n["type"] = canonical
+                warnings.append(f"Mapped primitive alias '{ntype}' -> '{canonical}' on '{n.get('id')}'.")
+                ntype = canonical
+
             tr = n.setdefault("transform", {})
             if isinstance(tr, dict):
                 if "pos" in n and isinstance(n["pos"], (list, tuple)) and len(n["pos"]) >= 2:
@@ -135,19 +159,21 @@ def heal_scene(raw_or_scene: SceneGraph | dict[str, Any] | str) -> tuple[SceneGr
             if isinstance(params, dict):
                 for alias, canonical in PARAM_ALIASES.items():
                     if alias in params and canonical not in params:
-                        # Only map width->w for box/rbox, not bezier stroke width
-                        if n.get("type") == "bezier" and alias == "width":
+                        if ntype == "bezier" and alias == "width":
                             continue
-                        if n.get("type") == "gaussian2d" and alias in ("sx", "sy"):
-                            continue
-                        if alias == "stroke" and n.get("type") == "bezier":
+                        if alias == "stroke" and ntype == "bezier":
                             params[canonical] = params.pop(alias)
                             continue
                         if alias != "stroke":
                             params[canonical] = params.pop(alias)
                             warnings.append(f"Mapped alias '{alias}' -> '{canonical}' on '{n.get('id')}'.")
+                # Clamp negative geometric sizes safely
+                for pos_key in ("r", "w", "h", "rx", "ry"):
+                    if pos_key in params and isinstance(params[pos_key], (int, float)) and params[pos_key] <= 0:
+                        old_v = params[pos_key]
+                        params[pos_key] = abs(float(old_v)) if old_v != 0 else 0.05
+                        warnings.append(f"Clamped non-positive '{pos_key}={old_v}' -> {params[pos_key]} on '{n.get('id')}'.")
 
-        # Heuristic: if coordinates look like pixel space (> 20), normalize to centered Cartesian
         w = float(meta.get("width", 1024) or 1024)
         h = float(meta.get("height", 1024) or 1024)
         aspect = w / max(h, 1.0)
@@ -162,6 +188,31 @@ def heal_scene(raw_or_scene: SceneGraph | dict[str, Any] | str) -> tuple[SceneGr
             warnings.append(
                 f"Detected pixel-space coordinates (max={max_abs_pos:.1f}); rescaled to centered Cartesian [-1,1]."
             )
+    return data
 
+
+def heal_scene(raw_or_scene: SceneGraph | dict[str, Any] | str) -> tuple[SceneGraph, list[str]]:
+    """Normalize common LLM quirks uniformly across `.gax` and JSON/dict inputs."""
+    warnings: list[str] = []
+
+    if isinstance(raw_or_scene, SceneGraph):
+        data = raw_or_scene.model_dump()
+    elif isinstance(raw_or_scene, dict):
+        data = json.loads(json.dumps(raw_or_scene, allow_nan=True))
+    elif isinstance(raw_or_scene, str):
+        cleaned = strip_markdown_fences(raw_or_scene)
+        if cleaned != raw_or_scene.strip():
+            warnings.append("Extracted IR block / stripped surrounding prose or fences.")
+        if cleaned.lstrip().startswith("{"):
+            data = json.loads(cleaned)
+        else:
+            from .parser import parse_gax
+
+            parsed = parse_gax(cleaned)
+            data = parsed.model_dump()
+    else:
+        raise TypeError(f"Unsupported scene input type: {type(raw_or_scene).__name__}")
+
+    data = _normalize_scene_dict(data, warnings)
     scene = SceneGraph.model_validate(data)
     return scene, warnings

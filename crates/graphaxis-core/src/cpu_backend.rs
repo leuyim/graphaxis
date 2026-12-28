@@ -8,7 +8,10 @@ use crate::primitives::{eval_gaussian2d, eval_noise_field, eval_sdf_world, smoot
 use crate::RenderOutput;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+static POOL_CACHE: OnceLock<Mutex<HashMap<usize, rayon::ThreadPool>>> = OnceLock::new();
 
 pub fn render_cpu(
     scene: &SceneGraph,
@@ -205,10 +208,19 @@ pub fn render_cpu(
     };
 
     let rows: Vec<_> = if let Some(nt) = threads.filter(|&t| t > 0) {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(nt)
-            .build()
-            .map_err(|e| format!("Failed to build Rayon pool: {e}"))?;
+        let capped = nt.min(128);
+        let cache = POOL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = cache
+            .lock()
+            .map_err(|_| "Rayon thread pool cache mutex poisoned".to_string())?;
+        if !guard.contains_key(&capped) {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(capped)
+                .build()
+                .map_err(|e| format!("Failed to build Rayon pool: {e}"))?;
+            guard.insert(capped, pool);
+        }
+        let pool = guard.get(&capped).ok_or_else(|| "Rayon pool missing".to_string())?;
         pool.install(|| (0..h).into_par_iter().map(render_row).collect())
     } else {
         (0..h).into_par_iter().map(render_row).collect()

@@ -13,6 +13,21 @@
   let demos = {};
   let lastResult = null;
   let currentView = "rgb";
+  let streamCtrl = null;
+
+  const abortStream = () => {
+    if (streamCtrl) {
+      streamCtrl.abort();
+      streamCtrl = null;
+    }
+  };
+
+  const setBusy = (busy) => {
+    ["btn-render", "btn-patch", "btn-run-edit", "btn-run-i2g"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = busy;
+    });
+  };
 
   const setStatus = (msg) => {
     statusBar.textContent = msg;
@@ -58,8 +73,10 @@
   };
 
   const renderNow = async () => {
+    abortStream();
     const [w, h] = parseSize();
     setStatus("Rendering...");
+    setBusy(true);
     try {
       const resp = await fetch("/v1/graph/render", {
         method: "POST",
@@ -83,10 +100,14 @@
       );
     } catch (err) {
       setStatus("Error: " + err.message);
+    } finally {
+      setBusy(false);
     }
   };
 
   const streamLive = async () => {
+    abortStream();
+    streamCtrl = new AbortController();
     const [w, h] = parseSize();
     setStatus("Streaming node-by-node...");
     try {
@@ -94,6 +115,7 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ gax: gaxEditor.value, width: w, height: h, device: deviceSelect.value }),
+        signal: streamCtrl.signal,
       });
       if (!resp.ok) throw new Error("Stream request failed");
       const reader = resp.body.getReader();
@@ -112,6 +134,7 @@
             const raw = chunk.slice(6).trim();
             if (!raw || raw === "{}") continue;
             const frame = JSON.parse(raw);
+            if (frame.error) throw new Error(frame.error);
             if (frame.rgb_png_b64) {
               previewImg.src = "data:image/png;base64," + frame.rgb_png_b64;
               setStatus(`Stream step ${frame.step}/${frame.total} (${frame.render_ms.toFixed(1)} ms)`);
@@ -121,7 +144,13 @@
       }
       setStatus("Stream complete.");
     } catch (err) {
-      setStatus("Stream error: " + err.message);
+      if (err.name === "AbortError") {
+        setStatus("Stream cancelled.");
+      } else {
+        setStatus("Stream error: " + err.message);
+      }
+    } finally {
+      streamCtrl = null;
     }
   };
 
@@ -224,10 +253,12 @@
   });
   document.getElementById("btn-dl-gax").addEventListener("click", () => {
     const blob = new Blob([gaxEditor.value], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = "scene.gax";
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
   demoSelect.addEventListener("change", () => {
     const key = demoSelect.value;

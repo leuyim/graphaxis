@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from ..edit import EditOp, HybridImageEditor
 from ..engine.router import GraphAxisEngine
@@ -21,6 +21,16 @@ from ..memory import GraphMemoryStore
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
+Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+
+class UnknownToolError(Exception):
+    """Raised strictly when the requested MCP tool name does not exist."""
+
+
+class InvalidParamsError(Exception):
+    """Raised when required JSON-RPC tool arguments are missing or invalid."""
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -111,8 +121,23 @@ def _png_b64(arr: np.ndarray) -> str:
 
 
 def _decode_img(b64: str) -> np.ndarray:
-    raw = base64.b64decode(b64)
-    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+    if not isinstance(b64, str) or not b64.strip():
+        raise InvalidParamsError("Missing or empty 'image_b64'.")
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception as exc:
+        raise InvalidParamsError("Invalid base64 image payload.") from exc
+    if not raw or len(raw) > _MAX_IMAGE_BYTES:
+        raise InvalidParamsError("Image payload empty or exceeds 20 MiB limit.")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width > 4096 or im.height > 4096:
+                raise InvalidParamsError("Image dimensions exceed 4096x4096 limit.")
+            return np.asarray(im.convert("RGBA"), dtype=np.uint8).copy()
+    except InvalidParamsError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ValueError("Invalid or unsupported image file.") from exc
 
 
 class GraphAxisMCPServer:
@@ -131,6 +156,8 @@ class GraphAxisMCPServer:
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "render_graph":
+            if not isinstance(args.get("gax"), str) or not args["gax"].strip():
+                raise InvalidParamsError("Tool 'render_graph' requires string parameter 'gax'.")
             res = self.engine.render(
                 args["gax"],
                 width=args.get("width", 512),
@@ -157,6 +184,8 @@ class GraphAxisMCPServer:
             }
 
         if name == "patch_graph":
+            if not isinstance(args.get("gax"), str) or not isinstance(args.get("patch"), str):
+                raise InvalidParamsError("Tool 'patch_graph' requires string parameters 'gax' and 'patch'.")
             sc, _ = heal_scene(args["gax"])
             patched = apply_patch(sc, args["patch"])
             res = self.engine.render(patched, width=args.get("width", 512), height=args.get("height", 512))
@@ -177,10 +206,12 @@ class GraphAxisMCPServer:
             elif args.get("image_b64"):
                 out = analyze_image(_decode_img(args["image_b64"]), n_regions=int(args.get("n_regions", 12)))
             else:
-                raise ValueError("Provide 'gax' or 'image_b64'.")
+                raise InvalidParamsError("Tool 'understand_image' requires 'gax' or 'image_b64'.")
             return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}], "isError": False}
 
         if name == "img2graph":
+            if "image_b64" not in args:
+                raise InvalidParamsError("Tool 'img2graph' requires 'image_b64'.")
             arr = _decode_img(args["image_b64"])
             dec = image_to_graph(
                 arr,
@@ -202,8 +233,10 @@ class GraphAxisMCPServer:
             return {"content": content, "isError": False}
 
         if name == "edit_image":
+            if "image_b64" not in args or not isinstance(args.get("ops"), list):
+                raise InvalidParamsError("Tool 'edit_image' requires 'image_b64' and list parameter 'ops'.")
             arr = _decode_img(args["image_b64"])
-            ops = [EditOp(**op) for op in args.get("ops", [])]
+            ops = [EditOp(**op) for op in args["ops"]]
             editor = HybridImageEditor(arr, n_regions=int(args.get("n_regions", 16)))
             ed = editor.apply(ops, device=self.device)
             meta = {
@@ -231,7 +264,7 @@ class GraphAxisMCPServer:
             ]
             return {"content": [{"type": "text", "text": json.dumps(listing, indent=2)}], "isError": False}
 
-        raise KeyError(f"Unknown tool '{name}'.")
+        raise UnknownToolError(f"Unknown tool '{name}'.")
 
     def handle_request(self, msg: dict[str, Any]) -> Optional[dict[str, Any]]:
         method = msg.get("method", "")
@@ -249,7 +282,7 @@ class GraphAxisMCPServer:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "graphaxis-mcp", "version": "0.2.0"},
+                    "serverInfo": {"name": "graphaxis-mcp", "version": "0.2.1"},
                 },
             }
         if method == "ping":
@@ -262,8 +295,10 @@ class GraphAxisMCPServer:
             try:
                 res = self._call_tool(tname, targs)
                 return {"jsonrpc": "2.0", "id": req_id, "result": res}
-            except KeyError as exc:
+            except UnknownToolError as exc:
                 return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": str(exc)}}
+            except InvalidParamsError as exc:
+                return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": str(exc)}}
             except Exception as exc:
                 return {
                     "jsonrpc": "2.0",

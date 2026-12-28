@@ -11,12 +11,24 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 
+struct CachedResolutionBuffers {
+    rgba_buf: wgpu::Buffer,
+    depth_buf: wgpu::Buffer,
+    normals_buf: wgpu::Buffer,
+    masks_buf: wgpu::Buffer,
+    rb_rgba: wgpu::Buffer,
+    rb_depth: wgpu::Buffer,
+    rb_normals: wgpu::Buffer,
+    rb_masks: wgpu::Buffer,
+}
+
 struct CachedGpuContext {
     info: wgpu::AdapterInfo,
     device: wgpu::Device,
     queue: wgpu::Queue,
     bgl: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    res_buffers: HashMap<(u32, u32), CachedResolutionBuffers>,
 }
 
 static GPU_CACHE: OnceLock<Mutex<HashMap<Option<usize>, CachedGpuContext>>> = OnceLock::new();
@@ -118,6 +130,7 @@ fn build_gpu_context(gpu_index: Option<usize>) -> Result<CachedGpuContext, Strin
         queue,
         bgl,
         pipeline,
+        res_buffers: HashMap::new(),
     })
 }
 
@@ -230,8 +243,17 @@ pub fn render_gpu(
         let ctx = build_gpu_context(gpu_index)?;
         guard.insert(gpu_index, ctx);
     }
-    let ctx = guard.get(&gpu_index).ok_or_else(|| "GPU context missing".to_string())?;
-    let info = &ctx.info;
+    let ctx = guard.get_mut(&gpu_index).ok_or_else(|| "GPU context missing".to_string())?;
+    let total_px = (width as usize) * (height as usize);
+    let out_bytes = (total_px * 4) as u64;
+    let max_binding = ctx.device.limits().max_storage_buffer_binding_size as u64;
+    if out_bytes > max_binding {
+        return Err(format!(
+            "Output buffer size {out_bytes} bytes exceeds GPU limit {max_binding} bytes"
+        ));
+    }
+
+    let info = ctx.info.clone();
     let device = &ctx.device;
     let queue = &ctx.queue;
     let bgl = &ctx.bgl;
@@ -313,8 +335,38 @@ pub fn render_gpu(
         _pad2: 0.0,
     };
 
-    let total_px = (width as usize) * (height as usize);
-    let out_bytes = (total_px * 4) as u64;
+    // Keep cache bounded to at most 4 resolution buckets to prevent unbounded VRAM growth
+    if ctx.res_buffers.len() >= 4 && !ctx.res_buffers.contains_key(&(width, height)) {
+        ctx.res_buffers.clear();
+    }
+    let bufs = ctx.res_buffers.entry((width, height)).or_insert_with(|| {
+        let make_out = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: out_bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        };
+        let make_readback = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: out_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        };
+        CachedResolutionBuffers {
+            rgba_buf: make_out("out_rgba"),
+            depth_buf: make_out("out_depth"),
+            normals_buf: make_out("out_normals"),
+            masks_buf: make_out("out_masks"),
+            rb_rgba: make_readback("rb_rgba"),
+            rb_depth: make_readback("rb_depth"),
+            rb_normals: make_readback("rb_normals"),
+            rb_masks: make_readback("rb_masks"),
+        }
+    });
 
     let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("params"),
@@ -337,44 +389,6 @@ pub fn render_gpu(
         usage: wgpu::BufferUsages::STORAGE,
     });
 
-    let rgba_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out_rgba"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let depth_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out_depth"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let normals_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out_normals"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-    let masks_buf = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("out_masks"),
-        size: out_bytes,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    });
-
-    let make_readback = |label: &str| {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label),
-            size: out_bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        })
-    };
-    let rb_rgba = make_readback("rb_rgba");
-    let rb_depth = make_readback("rb_depth");
-    let rb_normals = make_readback("rb_normals");
-    let rb_masks = make_readback("rb_masks");
-
     let bg_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("graphaxis-bg"),
         layout: bgl,
@@ -383,10 +397,10 @@ pub fn render_gpu(
             wgpu::BindGroupEntry { binding: 1, resource: nodes_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: lights_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: poly_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: rgba_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: depth_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: normals_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 7, resource: masks_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: bufs.rgba_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: bufs.depth_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 6, resource: bufs.normals_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: bufs.masks_buf.as_entire_binding() },
         ],
     });
 
@@ -402,10 +416,10 @@ pub fn render_gpu(
         cpass.set_bind_group(0, &bg_group, &[]);
         cpass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
     }
-    encoder.copy_buffer_to_buffer(&rgba_buf, 0, &rb_rgba, 0, out_bytes);
-    encoder.copy_buffer_to_buffer(&depth_buf, 0, &rb_depth, 0, out_bytes);
-    encoder.copy_buffer_to_buffer(&normals_buf, 0, &rb_normals, 0, out_bytes);
-    encoder.copy_buffer_to_buffer(&masks_buf, 0, &rb_masks, 0, out_bytes);
+    encoder.copy_buffer_to_buffer(&bufs.rgba_buf, 0, &bufs.rb_rgba, 0, out_bytes);
+    encoder.copy_buffer_to_buffer(&bufs.depth_buf, 0, &bufs.rb_depth, 0, out_bytes);
+    encoder.copy_buffer_to_buffer(&bufs.normals_buf, 0, &bufs.rb_normals, 0, out_bytes);
+    encoder.copy_buffer_to_buffer(&bufs.masks_buf, 0, &bufs.rb_masks, 0, out_bytes);
     queue.submit(Some(encoder.finish()));
 
     let read_u32_buf = |buf: &wgpu::Buffer| -> Result<Vec<u32>, String> {
@@ -425,10 +439,10 @@ pub fn render_gpu(
         Ok(vec)
     };
 
-    let raw_rgba = read_u32_buf(&rb_rgba)?;
-    let raw_depth = read_u32_buf(&rb_depth)?;
-    let raw_normals = read_u32_buf(&rb_normals)?;
-    let masks = read_u32_buf(&rb_masks)?;
+    let raw_rgba = read_u32_buf(&bufs.rb_rgba)?;
+    let raw_depth = read_u32_buf(&bufs.rb_depth)?;
+    let raw_normals = read_u32_buf(&bufs.rb_normals)?;
+    let masks = read_u32_buf(&bufs.rb_masks)?;
 
     let mut rgba = Vec::with_capacity(total_px * 4);
     for px in raw_rgba {

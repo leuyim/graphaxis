@@ -1,51 +1,84 @@
-"""Differential PATCH operations on a SceneGraph."""
+"""Differential PATCH operations on a SceneGraph with strict validation."""
 
 from __future__ import annotations
 
 import shlex
 from typing import Any
 
+from .healer import strip_markdown_fences
 from .parser import _coerce, _parse_kv, parse_gax
 from .schema import SceneGraph
 
 
+def _to_float(val: Any, label: str) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid float for '{label}': {val!r}") from exc
+
+
 def parse_patch_ops(text: str) -> list[dict[str, Any]]:
+    cleaned = strip_markdown_fences(text)
     ops: list[dict[str, Any]] = []
-    for raw in text.splitlines():
+    for lineno, raw in enumerate(cleaned.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        tokens = shlex.split(line)
+        try:
+            tokens = shlex.split(line)
+        except ValueError as exc:
+            raise ValueError(f"PATCH line {lineno}: syntax error: {exc}") from exc
         verb = tokens[0].upper()
         rest = tokens[1:]
         if verb == "ADD":
-            # Support `ADD N id ...` or `ADD id ...`
-            if rest and rest[0].upper() == "N":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: ADD missing node definition.")
+            if rest[0].upper() == "N":
                 gax_line = " ".join(rest)
             else:
                 gax_line = "N " + " ".join(rest)
             mini = parse_gax(gax_line)
+            if not mini.nodes:
+                raise ValueError(f"PATCH line {lineno}: ADD produced no node.")
             ops.append({"op": "ADD", "node": mini.nodes[0].model_dump()})
         elif verb == "DEL":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: DEL missing node id.")
             ops.append({"op": "DEL", "id": rest[0]})
         elif verb == "MOVE":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: MOVE missing node id.")
             nid = rest[0]
             kv = _parse_kv(rest[1:])
-            ops.append({"op": "MOVE", "id": nid, "dx": float(kv.get("dx", 0.0)), "dy": float(kv.get("dy", 0.0)), "dz": float(kv.get("dz", 0.0))})
+            ops.append(
+                {
+                    "op": "MOVE",
+                    "id": nid,
+                    "dx": _to_float(kv.get("dx", 0.0), "dx"),
+                    "dy": _to_float(kv.get("dy", 0.0), "dy"),
+                    "dz": _to_float(kv.get("dz", 0.0), "dz"),
+                }
+            )
         elif verb == "SCALE":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: SCALE missing node id.")
             nid = rest[0]
             kv = _parse_kv(rest[1:])
             ops.append({"op": "SCALE", "id": nid, **kv})
         elif verb == "ROTATE":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: ROTATE missing node id.")
             nid = rest[0]
             kv = _parse_kv(rest[1:])
-            ops.append({"op": "ROTATE", "id": nid, "deg": float(kv.get("deg", kv.get("rot", 0.0)))})
+            ops.append({"op": "ROTATE", "id": nid, "deg": _to_float(kv.get("deg", kv.get("rot", 0.0)), "deg")})
         elif verb == "SET":
+            if not rest:
+                raise ValueError(f"PATCH line {lineno}: SET missing node id.")
             nid = rest[0]
             kv = _parse_kv(rest[1:])
             ops.append({"op": "SET", "id": nid, "values": kv})
         else:
-            raise ValueError(f"Unknown PATCH verb '{verb}'.")
+            raise ValueError(f"PATCH line {lineno}: unknown PATCH verb '{verb}'.")
     return ops
 
 
@@ -61,43 +94,52 @@ def apply_patch(scene: SceneGraph, patch: str | list[dict[str, Any]]) -> SceneGr
         raise ValueError(f"PATCH references missing node '{nid}'.")
 
     for op in ops:
+        if not isinstance(op, dict) or "op" not in op:
+            raise ValueError(f"Invalid PATCH op object: {op!r}")
         verb = str(op["op"]).upper()
         if verb == "ADD":
-            node = op["node"]
+            node = op.get("node")
+            if not isinstance(node, dict) or "id" not in node:
+                raise ValueError("PATCH ADD missing valid 'node' dict with 'id'.")
             if any(n["id"] == node["id"] for n in nodes):
                 raise ValueError(f"PATCH ADD duplicate node id '{node['id']}'.")
             nodes.append(node)
         elif verb == "DEL":
-            idx = find_idx(op["id"])
+            idx = find_idx(str(op["id"]))
             nodes.pop(idx)
         elif verb == "MOVE":
-            idx = find_idx(op["id"])
-            nodes[idx]["transform"]["tx"] += float(op.get("dx", 0.0))
-            nodes[idx]["transform"]["ty"] += float(op.get("dy", 0.0))
-            nodes[idx]["z"] += float(op.get("dz", 0.0))
+            idx = find_idx(str(op["id"]))
+            nodes[idx]["transform"]["tx"] += _to_float(op.get("dx", 0.0), "dx")
+            nodes[idx]["transform"]["ty"] += _to_float(op.get("dy", 0.0), "dy")
+            nodes[idx]["z"] += _to_float(op.get("dz", 0.0), "dz")
         elif verb == "SCALE":
-            idx = find_idx(op["id"])
+            idx = find_idx(str(op["id"]))
             if "factor" in op:
-                f = float(op["factor"])
+                f = _to_float(op["factor"], "factor")
                 nodes[idx]["transform"]["sx"] *= f
                 nodes[idx]["transform"]["sy"] *= f
             if "sx" in op:
-                nodes[idx]["transform"]["sx"] = float(op["sx"])
+                nodes[idx]["transform"]["sx"] = _to_float(op["sx"], "sx")
             if "sy" in op:
-                nodes[idx]["transform"]["sy"] = float(op["sy"])
+                nodes[idx]["transform"]["sy"] = _to_float(op["sy"], "sy")
         elif verb == "ROTATE":
-            idx = find_idx(op["id"])
-            nodes[idx]["transform"]["rot_deg"] += float(op.get("deg", 0.0))
+            idx = find_idx(str(op["id"]))
+            nodes[idx]["transform"]["rot_deg"] += _to_float(op.get("deg", 0.0), "deg")
         elif verb == "SET":
-            idx = find_idx(op["id"])
+            idx = find_idx(str(op["id"]))
             n = nodes[idx]
-            for k, v in op.get("values", {}).items():
-                if k in ("fill", "fill2", "z", "label", "visible", "softness", "grad_angle_deg"):
+            for k, v in (op.get("values") or {}).items():
+                if k in ("fill", "fill2", "label"):
                     n[k] = v
+                elif k in ("z", "visible", "softness", "grad_angle_deg"):
+                    n[k] = _to_float(v, k)
                 elif k in ("tx", "ty", "rot_deg", "sx", "sy"):
-                    n["transform"][k] = float(v)
+                    n["transform"][k] = _to_float(v, k)
                 elif k == "mat":
-                    n["material"] = int(v)
+                    try:
+                        n["material"] = int(v)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"Invalid int for 'mat': {v!r}") from exc
                 else:
                     n["params"][k] = _coerce(v) if isinstance(v, str) else v
         else:

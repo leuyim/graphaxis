@@ -48,9 +48,25 @@ def _parse_kv(tokens: list[str]) -> dict[str, Any]:
     return out
 
 
-def _parse_indexed_kv(spec: str) -> tuple[int, dict[str, Any]]:
+def _safe_float(val: Any, key: str, lineno: int) -> float:
+    try:
+        return float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Line {lineno}: invalid float for '{key}': {val!r}") from exc
+
+
+def _safe_int(val: Any, key: str, lineno: int) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Line {lineno}: invalid int for '{key}': {val!r}") from exc
+
+
+def _parse_indexed_kv(spec: str, lineno: int) -> tuple[int, dict[str, Any]]:
+    if ":" not in spec:
+        raise ValueError(f"Line {lineno}: indexed directive '{spec}' missing ':' separator (expected idx:k=v,...).")
     idx_str, body = spec.split(":", 1)
-    idx = int(idx_str.strip())
+    idx = _safe_int(idx_str.strip(), "index", lineno)
     kv: dict[str, Any] = {}
     for part in body.split(","):
         if "=" in part:
@@ -88,13 +104,13 @@ def parse_gax(text: str) -> SceneGraph:
             for tok in rest:
                 if ":" in tok:
                     idx_s, col = tok.split(":", 1)
-                    palette_map[int(idx_s)] = expand_hex(col)
+                    palette_map[_safe_int(idx_s, "palette_index", lineno)] = expand_hex(col)
                 else:
                     nxt = max(palette_map.keys(), default=-1) + 1
                     palette_map[nxt] = expand_hex(tok)
         elif head == "M":
             for tok in rest:
-                idx, kv = _parse_indexed_kv(tok)
+                idx, kv = _parse_indexed_kv(tok, lineno)
                 mapped = {
                     "roughness": kv.get("roughness", kv.get("rough", 0.45)),
                     "metallic": kv.get("metallic", kv.get("metal", 0.0)),
@@ -106,7 +122,7 @@ def parse_gax(text: str) -> SceneGraph:
                 materials_map[idx] = MaterialDef(**mapped)
         elif head == "L":
             for tok in rest:
-                idx, kv = _parse_indexed_kv(tok)
+                idx, kv = _parse_indexed_kv(tok, lineno)
                 if "color" in kv:
                     kv["color"] = str(kv["color"])
                 lights_map[idx] = LightDef(**kv)
@@ -116,13 +132,15 @@ def parse_gax(text: str) -> SceneGraph:
             # Allow either `N my_id ...` or `N id=my_id ...`
             if "=" in rest[0]:
                 kv = _parse_kv(rest)
+                if "id" not in kv:
+                    raise ValueError(f"Line {lineno}: node directive missing 'id='.")
                 nid = str(kv.pop("id"))
             else:
                 nid = rest[0]
                 kv = _parse_kv(rest[1:])
 
             ntype = str(kv.pop("type", "sdf_circle"))
-            z = float(kv.pop("z", 0.0))
+            z = _safe_float(kv.pop("z", 0.0), "z", lineno)
             parent = kv.pop("parent", None)
             if parent is not None:
                 parent = str(parent)
@@ -132,44 +150,44 @@ def parse_gax(text: str) -> SceneGraph:
             fill2 = kv.pop("fill2", None)
             if fill2 is not None:
                 fill2 = expand_hex(str(fill2))
-            grad_angle = float(kv.pop("grad_angle_deg", kv.pop("angle", 0.0)))
+            grad_angle = _safe_float(kv.pop("grad_angle_deg", kv.pop("angle", 0.0)), "angle", lineno)
             mat_idx = kv.pop("mat", kv.pop("material", None))
             if mat_idx is not None:
-                mat_idx = int(mat_idx)
-            softness = float(kv.pop("softness", kv.pop("soft", 0.008)))
+                mat_idx = _safe_int(mat_idx, "mat", lineno)
+            softness = _safe_float(kv.pop("softness", kv.pop("soft", 0.008)), "softness", lineno)
             label = str(kv.pop("label", ""))
-            visible = float(kv.pop("visible", 1.0))
+            visible = _safe_float(kv.pop("visible", 1.0), "visible", lineno)
 
             tr_kwargs: dict[str, Any] = {
-                "tx": float(kv.pop("tx", 0.0)),
-                "ty": float(kv.pop("ty", 0.0)),
-                "rot_deg": float(kv.pop("rot_deg", kv.pop("rot", 0.0))),
-                "sx": float(kv.pop("sx", 1.0)) if ntype != "gaussian2d" else 1.0,
-                "sy": float(kv.pop("sy", 1.0)) if ntype != "gaussian2d" else 1.0,
+                "tx": _safe_float(kv.pop("tx", 0.0), "tx", lineno),
+                "ty": _safe_float(kv.pop("ty", 0.0), "ty", lineno),
+                "rot_deg": _safe_float(kv.pop("rot_deg", kv.pop("rot", 0.0)), "rot", lineno),
+                "sx": _safe_float(kv.pop("sx", 1.0), "sx", lineno) if ntype != "gaussian2d" else 1.0,
+                "sy": _safe_float(kv.pop("sy", 1.0), "sy", lineno) if ntype != "gaussian2d" else 1.0,
             }
             if "scale" in kv:
-                sv = float(kv.pop("scale"))
+                sv = _safe_float(kv.pop("scale"), "scale", lineno)
                 tr_kwargs["sx"] = sv
                 tr_kwargs["sy"] = sv
             if "polar_r" in kv:
-                tr_kwargs["polar_r"] = float(kv.pop("polar_r"))
+                tr_kwargs["polar_r"] = _safe_float(kv.pop("polar_r"), "polar_r", lineno)
             if "polar_theta" in kv:
-                tr_kwargs["polar_theta_deg"] = float(kv.pop("polar_theta"))
+                tr_kwargs["polar_theta_deg"] = _safe_float(kv.pop("polar_theta"), "polar_theta", lineno)
             if "polar_theta_deg" in kv:
-                tr_kwargs["polar_theta_deg"] = float(kv.pop("polar_theta_deg"))
+                tr_kwargs["polar_theta_deg"] = _safe_float(kv.pop("polar_theta_deg"), "polar_theta_deg", lineno)
 
             csg = None
             csg_op = kv.pop("csg", None)
             csg_target = kv.pop("csg_target", None)
-            csg_k = kv.pop("csg_k", 0.0)
+            csg_k = _safe_float(kv.pop("csg_k", 0.0), "csg_k", lineno)
             mirror_x = bool(kv.pop("mirror_x", False))
-            repeat_x = float(kv.pop("repeat_x", 0.0))
-            repeat_y = float(kv.pop("repeat_y", 0.0))
+            repeat_x = _safe_float(kv.pop("repeat_x", 0.0), "repeat_x", lineno)
+            repeat_y = _safe_float(kv.pop("repeat_y", 0.0), "repeat_y", lineno)
             if csg_op or mirror_x or repeat_x > 0 or repeat_y > 0:
                 csg = CsgDef(
                     op=str(csg_op or "none"),
                     target=str(csg_target) if csg_target is not None else None,
-                    k=float(csg_k),
+                    k=csg_k,
                     repeat_x=repeat_x,
                     repeat_y=repeat_y,
                     mirror_x=mirror_x,
@@ -181,7 +199,7 @@ def parse_gax(text: str) -> SceneGraph:
                     layout = LayoutDef(
                         relation=rel,
                         target=str(kv.pop(rel)),
-                        gap=float(kv.pop("gap", 0.04)),
+                        gap=_safe_float(kv.pop("gap", 0.04), "gap", lineno),
                     )
                     break
 

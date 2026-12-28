@@ -233,14 +233,44 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
         compute_world(i, &working.nodes, &id_to_idx, &mut world_cache, &mut visiting)?;
     }
 
+    const KNOWN_KINDS: &[&str] = &[
+        "bg_grad", "sdf_circle", "sdf_box", "sdf_rbox", "sdf_capsule",
+        "sdf_ellipse", "sdf_star", "sdf_polygon", "bezier", "gaussian2d",
+        "fbm_ridge", "noise_field", "text",
+    ];
+
     let mut nodes_out = Vec::with_capacity(working.nodes.len());
     for (idx, n) in working.nodes.iter().enumerate() {
+        let mut node_visible = n.visible > 0.0;
+        if !KNOWN_KINDS.contains(&n.kind.as_str()) {
+            warnings.push(format!("Node '{}' has unknown primitive type '{}'; skipped.", n.id, n.kind));
+            node_visible = false;
+        }
         let world = world_cache[idx].unwrap_or(Mat3::IDENTITY);
-        let inv_world = world.inverse().unwrap_or(Mat3::IDENTITY);
+        let inv_world = match world.inverse() {
+            Some(inv) => inv,
+            None => {
+                warnings.push(format!("Node '{}' has degenerate/zero-scale transform; hidden.", n.id));
+                node_visible = false;
+                Mat3::IDENTITY
+            }
+        };
         let scale_est = world.min_scale();
+        if let Some(ref fspec) = n.fill {
+            if let Ok(pidx) = fspec.trim().parse::<usize>() {
+                if pidx >= working.palette.len() {
+                    warnings.push(format!("Node '{}' references out-of-bounds palette index {pidx}.", n.id));
+                }
+            }
+        }
         let fill = resolve_color(n.fill.as_deref(), &working.palette, [0.9, 0.9, 0.95, 1.0]);
         let has_fill2 = n.fill2.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false);
         let fill2 = resolve_color(n.fill2.as_deref(), &working.palette, fill);
+        if let Some(mi) = n.material {
+            if mi >= working.materials.len() {
+                warnings.push(format!("Node '{}' references out-of-bounds material index {mi}.", n.id));
+            }
+        }
         let material = n
             .material
             .and_then(|mi| working.materials.get(mi))
@@ -248,19 +278,24 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
             .unwrap_or_default();
 
         let (csg_op, csg_k, csg_target_mask, mirror_x, repeat_x, repeat_y) = if let Some(ref c) = n.csg {
-            let op_code = match c.op.as_str() {
+            let mut op_code = match c.op.as_str() {
                 "smooth_union" | "smin" => 1,
                 "subtract" | "diff" => 2,
                 "intersect" => 3,
                 "union" => 4,
                 _ => 0,
             };
-            let t_mask = c
-                .target
-                .as_ref()
-                .and_then(|tid| id_to_idx.get(tid))
-                .map(|&ti| (ti + 1) as u32)
-                .unwrap_or(0);
+            let t_mask = if c.target.as_deref() == Some(n.id.as_str()) {
+                warnings.push(format!("Node '{}' references itself as csg.target; ignoring CSG op.", n.id));
+                op_code = 0;
+                0
+            } else {
+                c.target
+                    .as_ref()
+                    .and_then(|tid| id_to_idx.get(tid))
+                    .map(|&ti| (ti + 1) as u32)
+                    .unwrap_or(0)
+            };
             (op_code, c.k.max(0.0), t_mask, c.mirror_x, c.repeat_x.max(0.0), c.repeat_y.max(0.0))
         } else {
             (0, 0.0, 0, false, 0.0, 0.0)
@@ -389,7 +424,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
             csg_target_mask: csg_target_mask,
             p,
             poly_verts,
-            visible: n.visible > 0.0,
+            visible: node_visible,
         });
     }
 

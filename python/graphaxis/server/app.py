@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
@@ -15,12 +16,12 @@ import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from ..demos import DEMO_SCENES
 from ..edit import EditOp, HybridImageEditor
-from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices
+from ..engine.router import GraphAxisEngine, colorize_masks, probe_devices, validate_device_name
 from ..experts import ExpertRegistry
 from ..img2graph import image_to_graph
 from ..ir import apply_patch, heal_scene, scene_to_gax
@@ -28,6 +29,8 @@ from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from ..memory import GraphMemoryStore
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
+Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
+_MAX_IMAGE_DIM = 4096
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 _CSP = (
@@ -42,16 +45,37 @@ def _png_b64(arr: np.ndarray, mode: str = "RGBA") -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _safe_open_image(raw: bytes) -> np.ndarray:
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty.")
+    if len(raw) > _MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.width > _MAX_IMAGE_DIM or im.height > _MAX_IMAGE_DIM or im.width < 1 or im.height < 1:
+                raise HTTPException(status_code=400, detail=f"Image dimensions must be within [1, {_MAX_IMAGE_DIM}].")
+            return np.asarray(im.convert("RGBA"), dtype=np.uint8).copy()
+    except HTTPException:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise HTTPException(status_code=400, detail="Image exceeds safe pixel limit.") from exc
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid or unsupported image file.") from exc
+
+
 def _parse_size(size: Optional[str], fallback: int = 1024) -> tuple[int, int]:
     if not size:
         return fallback, fallback
-    if "x" in size.lower():
-        parts = size.lower().split("x", 1)
+    if "x" not in size.lower():
+        raise HTTPException(status_code=400, detail="Size must use 'WxH' format (e.g. '1024x1024').")
+    parts = size.lower().split("x", 1)
+    try:
         w, h = int(parts[0].strip()), int(parts[1].strip())
-        if not (16 <= w <= 4096 and 16 <= h <= 4096):
-            raise HTTPException(status_code=400, detail="Size must be within [16, 4096].")
-        return w, h
-    raise HTTPException(status_code=400, detail="Size must use 'WxH' format (e.g. '1024x1024').")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Size must use numeric 'WxH' format (e.g. '1024x1024').") from exc
+    if not (16 <= w <= 4096 and 16 <= h <= 4096):
+        raise HTTPException(status_code=400, detail="Size must be within [16, 4096].")
+    return w, h
 
 
 class RenderRequest(BaseModel):
@@ -107,10 +131,22 @@ def create_app(
     experts_dir: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> FastAPI:
-    app = FastAPI(title="GraphAxis API", version="0.2.0", docs_url="/docs", redoc_url=None)
     required_key = api_key if api_key is not None else os.environ.get("GRAPHAXIS_API_KEY")
     store = GraphMemoryStore(path=memory_path, url=qdrant_url)
     registry = ExpertRegistry(extra_dirs=[experts_dir] if experts_dir else None)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            store.close()
+
+    app = FastAPI(title="GraphAxis API", version="0.2.1", docs_url="/docs", redoc_url=None, lifespan=lifespan)
+
+    @app.exception_handler(Exception)
+    async def safe_unhandled_exception(_request: Request, _exc: Exception):
+        return JSONResponse({"detail": "Internal server error."}, status_code=500)
 
     app.state.memory_store = store
     app.state.expert_registry = registry
@@ -144,7 +180,7 @@ def create_app(
     def health():
         return {
             "status": "ok",
-            "version": "0.2.0",
+            "version": "0.2.1",
             "memory_backend": store.backend_mode,
             "memory_count": store.count(),
             "experts_count": len(registry.list_experts()),
@@ -217,24 +253,28 @@ def create_app(
         if source is None:
             raise HTTPException(status_code=400, detail="Provide either 'gax' or 'scene'.")
         try:
+            dev = validate_device_name(req.device or device)
             scene, _ = heal_scene(source)
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Invalid scene: {exc}") from exc
+            raise HTTPException(status_code=400, detail=f"Invalid request: {exc}") from exc
 
-        engine = GraphAxisEngine(device=req.device or device)
+        engine = GraphAxisEngine(device=dev)
 
         def event_gen():
-            total = len(scene.nodes)
-            for step_i, frame in enumerate(engine.render_stream(scene, width=req.width, height=req.height), 1):
-                data = {
-                    "step": step_i,
-                    "total": total,
-                    "render_ms": frame.audit.render_ms,
-                    "device": frame.audit.render_device,
-                    "rgb_png_b64": _png_b64(frame.rgba, "RGBA"),
-                }
-                yield f"data: {json.dumps(data)}\n\n"
-            yield "event: done\ndata: {}\n\n"
+            try:
+                total = len(scene.nodes)
+                for step_i, frame in enumerate(engine.render_stream(scene, width=req.width, height=req.height, device=dev), 1):
+                    data = {
+                        "step": step_i,
+                        "total": total,
+                        "render_ms": frame.audit.render_ms,
+                        "device": frame.audit.render_device,
+                        "rgb_png_b64": _png_b64(frame.rgba, "RGBA"),
+                    }
+                    yield f"data: {json.dumps(data)}\n\n"
+                yield "event: done\ndata: {}\n\n"
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
 
         return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -258,10 +298,11 @@ def create_app(
                 audit = analyze_render(res)
                 return {"audit": audit.model_dump(), "llm_summary": summarize_for_llm(audit)}
             if req.image_b64:
-                raw = base64.b64decode(req.image_b64)
-                if len(raw) > _MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
-                arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+                try:
+                    raw = base64.b64decode(req.image_b64, validate=True)
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail="Invalid base64 image payload.") from exc
+                arr = _safe_open_image(raw)
                 return analyze_image(arr, n_regions=req.n_regions)
             raise HTTPException(status_code=400, detail="Provide 'gax' or 'image_b64'.")
         except HTTPException:
@@ -277,14 +318,13 @@ def create_app(
         req_device: Optional[str] = Form(None),
     ):
         raw = await image.read()
-        if len(raw) > _MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
         if mode not in ("gaussians", "regions", "hybrid"):
             raise HTTPException(status_code=400, detail="Invalid mode.")
         n_primitives = max(4, min(160, int(n_primitives)))
+        arr = _safe_open_image(raw)
         try:
-            arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
-            dec = image_to_graph(arr, mode=mode, n_primitives=n_primitives, width=min(arr.shape[1], 512), height=min(arr.shape[0], 512), verify=True, device=req_device or device)
+            dev = validate_device_name(req_device or device)
+            dec = image_to_graph(arr, mode=mode, n_primitives=n_primitives, width=min(arr.shape[1], 512), height=min(arr.shape[0], 512), verify=True, device=dev)
             return {
                 "mode": dec.mode,
                 "decompose_ms": dec.decompose_ms,
@@ -393,18 +433,20 @@ def create_app(
         req_device: Optional[str] = Form(None),
     ):
         raw = await image.read()
-        if len(raw) > _MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Image exceeds 20 MiB limit.")
+        arr = _safe_open_image(raw)
         try:
-            arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"))
+            dev = validate_device_name(req_device or device)
             ops: list[EditOp] = []
             if ops_json:
-                for item in json.loads(ops_json):
+                parsed_ops = json.loads(ops_json)
+                if not isinstance(parsed_ops, list) or not all(isinstance(x, dict) for x in parsed_ops):
+                    raise HTTPException(status_code=400, detail="'ops_json' must be a JSON array of objects.")
+                for item in parsed_ops:
                     ops.append(EditOp(**item))
             if overlay_gax:
                 ops.append(EditOp(op="overlay", overlay_scene=overlay_gax))
             editor = HybridImageEditor(arr, n_regions=max(2, min(64, int(n_regions))))
-            ed = editor.apply(ops, device=req_device or device)
+            ed = editor.apply(ops, device=dev)
             return {
                 "created": int(time.time()),
                 "data": [{"b64_json": _png_b64(ed.rgba, "RGBA")}],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 import warnings as py_warnings
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -47,6 +48,7 @@ class GraphMemoryStore(VectorMemoryStore):
         self.client: Any = None
         self._mem_points: dict[str, dict[str, Any]] = {}
         self.init_warnings: list[str] = []
+        self._lock = threading.RLock()
 
         remote_url = url or os.environ.get("GRAPHAXIS_QDRANT_URL")
         remote_key = api_key or os.environ.get("GRAPHAXIS_QDRANT_API_KEY")
@@ -111,25 +113,26 @@ class GraphMemoryStore(VectorMemoryStore):
         sem = semantic_vector if semantic_vector is not None else self.embed_fn(str(payload.get("prompt", "")))
         full_payload = {**payload, "point_id": point_id, "verified": True}
 
-        if self.client is not None:
-            self.client.upsert(
-                collection_name=self.collection_name,
-                points=[
-                    PointStruct(
-                        id=_stable_uuid_int(point_id),
-                        vector={"structural": structural_vector, "semantic": sem},
-                        payload=full_payload,
-                    )
-                ],
-            )
-            return True
+        with self._lock:
+            if self.client is not None:
+                self.client.upsert(
+                    collection_name=self.collection_name,
+                    points=[
+                        PointStruct(
+                            id=_stable_uuid_int(point_id),
+                            vector={"structural": structural_vector, "semantic": sem},
+                            payload=full_payload,
+                        )
+                    ],
+                )
+                return True
 
-        self._mem_points[point_id] = {
-            "structural": np.asarray(structural_vector, dtype=np.float32),
-            "semantic": np.asarray(sem, dtype=np.float32),
-            "payload": full_payload,
-        }
-        return True
+            self._mem_points[point_id] = {
+                "structural": np.asarray(structural_vector, dtype=np.float32),
+                "semantic": np.asarray(sem, dtype=np.float32),
+                "payload": full_payload,
+            }
+            return True
 
     def index_scene(
         self,
@@ -172,67 +175,68 @@ class GraphMemoryStore(VectorMemoryStore):
             if must:
                 q_filter = Filter(must=must)
 
-        if self.client is not None:
-            resp = self.client.query_points(
-                collection_name=self.collection_name,
-                query=vector,
-                using=vector_name,
-                limit=limit,
-                score_threshold=min_score,
-                query_filter=q_filter,
-            )
-            hits: list[MemoryHit] = []
-            for pt in resp.points:
-                pl = dict(pt.payload or {})
-                hits.append(
-                    MemoryHit(
-                        point_id=str(pl.get("point_id", pt.id)),
-                        score=round(float(pt.score), 4),
-                        vector_name=vector_name,
-                        tags=list(pl.get("tags", [])),
-                        verified=bool(pl.get("verified", False)),
-                        payload=pl,
-                    )
+        with self._lock:
+            if self.client is not None:
+                resp = self.client.query_points(
+                    collection_name=self.collection_name,
+                    query=vector,
+                    using=vector_name,
+                    limit=limit,
+                    score_threshold=min_score,
+                    query_filter=q_filter,
                 )
-            return hits
+                hits: list[MemoryHit] = []
+                for pt in resp.points:
+                    pl = dict(pt.payload or {})
+                    hits.append(
+                        MemoryHit(
+                            point_id=str(pl.get("point_id", pt.id)),
+                            score=round(float(pt.score), 4),
+                            vector_name=vector_name,
+                            tags=list(pl.get("tags", [])),
+                            verified=bool(pl.get("verified", False)),
+                            payload=pl,
+                        )
+                    )
+                return hits
 
-        # Stateless NumPy cosine fallback
-        q = np.asarray(vector, dtype=np.float32)
-        q_norm = float(np.linalg.norm(q))
-        if q_norm <= 1e-8:
-            return []
-        q /= q_norm
+            # Stateless NumPy cosine fallback
+            q = np.asarray(vector, dtype=np.float32)
+            q_norm = float(np.linalg.norm(q))
+            if q_norm <= 1e-8:
+                return []
+            q /= q_norm
 
-        scored: list[MemoryHit] = []
-        for pid, entry in self._mem_points.items():
-            pl = entry["payload"]
-            if filters:
-                skip = False
-                for k, allowed in filters.items():
-                    if isinstance(allowed, (list, tuple, set)) and allowed:
-                        if pl.get(k) not in allowed:
-                            skip = True
-                            break
-                if skip:
+            scored: list[MemoryHit] = []
+            for pid, entry in self._mem_points.items():
+                pl = entry["payload"]
+                if filters:
+                    skip = False
+                    for k, allowed in filters.items():
+                        if isinstance(allowed, (list, tuple, set)) and allowed:
+                            if pl.get(k) not in allowed:
+                                skip = True
+                                break
+                    if skip:
+                        continue
+                dv = entry[vector_name]
+                d_norm = float(np.linalg.norm(dv))
+                if d_norm <= 1e-8:
                     continue
-            dv = entry[vector_name]
-            d_norm = float(np.linalg.norm(dv))
-            if d_norm <= 1e-8:
-                continue
-            sc = float(np.dot(q, dv / d_norm))
-            if sc >= min_score:
-                scored.append(
-                    MemoryHit(
-                        point_id=pid,
-                        score=round(sc, 4),
-                        vector_name=vector_name,
-                        tags=list(pl.get("tags", [])),
-                        verified=bool(pl.get("verified", False)),
-                        payload=dict(pl),
+                sc = float(np.dot(q, dv / d_norm))
+                if sc >= min_score:
+                    scored.append(
+                        MemoryHit(
+                            point_id=pid,
+                            score=round(sc, 4),
+                            vector_name=vector_name,
+                            tags=list(pl.get("tags", [])),
+                            verified=bool(pl.get("verified", False)),
+                            payload=dict(pl),
+                        )
                     )
-                )
-        scored.sort(key=lambda h: h.score, reverse=True)
-        return scored[:limit]
+            scored.sort(key=lambda h: h.score, reverse=True)
+            return scored[:limit]
 
     def search_by_prompt(
         self,
@@ -271,14 +275,16 @@ class GraphMemoryStore(VectorMemoryStore):
         return hits[0] if hits else None
 
     def count(self) -> int:
-        if self.client is not None:
-            return int(self.client.count(collection_name=self.collection_name).count)
-        return len(self._mem_points)
+        with self._lock:
+            if self.client is not None:
+                return int(self.client.count(collection_name=self.collection_name).count)
+            return len(self._mem_points)
 
     def close(self) -> None:
-        if self.client is not None:
-            try:
-                self.client.close()
-            except Exception:
-                pass
-            self.client = None
+        with self._lock:
+            if self.client is not None:
+                try:
+                    self.client.close()
+                except Exception:
+                    pass
+                self.client = None

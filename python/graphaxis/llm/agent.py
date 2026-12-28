@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -120,19 +121,32 @@ class AgenticGraphGenerator:
                 else:
                     base_scene = cached_scene
 
-        # 2. Fresh generation from LLM + Expert Pack + Qdrant RAG exemplars
+        # 2. Fresh generation from LLM + Expert Pack + Qdrant RAG exemplars (with 1 auto-repair retry)
         if base_scene is None:
             user_msg = f"Target size: {width}x{height}\n"
             if expert_ctx:
                 user_msg += f"{expert_ctx}\n\n"
             user_msg += f"Create a GraphAxis `.gax` scene for: {prompt}"
-            raw_out = self.llm.chat(
-                [
-                    {"role": "system", "content": SYSTEM_PROMPT_GAX},
-                    {"role": "user", "content": user_msg},
-                ]
-            )
-            scene_healed, _ = heal_scene(raw_out)
+            convo = [
+                {"role": "system", "content": SYSTEM_PROMPT_GAX},
+                {"role": "user", "content": user_msg},
+            ]
+            raw_out = self.llm.chat(convo)
+            try:
+                scene_healed, _ = heal_scene(raw_out)
+            except Exception as parse_err:
+                convo.append({"role": "assistant", "content": raw_out})
+                convo.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your output failed GraphAxis parsing ({parse_err}). "
+                            "Reply ONLY with valid `.gax` lines starting with META, P, M, L, or N."
+                        ),
+                    }
+                )
+                raw_retry = self.llm.chat(convo)
+                scene_healed, _ = heal_scene(raw_retry)
             data = scene_healed.model_dump()
             data["meta"]["width"] = int(width)
             data["meta"]["height"] = int(height)
@@ -173,10 +187,11 @@ class AgenticGraphGenerator:
 
         best_scene, best_res, best_verdict, history = session.finalize()
 
-        # 4. Anti-poisoning writeback: index only verified passing graphs into Qdrant
+        # 4. Anti-poisoning writeback: index only verified passing graphs into Qdrant (deterministic ID)
         indexed = False
         if self.memory_store is not None and best_verdict.passed:
-            pid = f"gen:{abs(hash(prompt + scene_to_gax(best_scene))) % 10**12}"
+            digest = hashlib.blake2b(f"{prompt}\n{scene_to_gax(best_scene)}".encode("utf-8"), digest_size=8).hexdigest()
+            pid = f"gen:{digest}"
             indexed = self.memory_store.index_scene(
                 best_scene,
                 point_id=pid,
@@ -224,6 +239,15 @@ class AgenticGraphGenerator:
         m = _JSON_ARR_RE.search(cleaned)
         if not m:
             raise ValueError(f"LLM did not return a JSON EditOp array: {cleaned[:200]}")
-        ops_raw: list[dict[str, Any]] = json.loads(m.group(0))
-        ops = [EditOp(**op) for op in ops_raw]
+        ops_raw = json.loads(m.group(0))
+        if not isinstance(ops_raw, list):
+            raise ValueError("LLM EditOp payload must be a JSON array.")
+        allowed_ops = {"recolor", "relight", "bokeh", "replace_bg", "inpaint", "warp", "overlay"}
+        ops = [
+            EditOp(**op)
+            for op in ops_raw
+            if isinstance(op, dict) and str(op.get("op", "")).lower() in allowed_ops
+        ]
+        if not ops:
+            raise ValueError("LLM did not return any valid EditOp entries.")
         return editor.apply(ops)

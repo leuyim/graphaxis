@@ -2,10 +2,37 @@
 
 from __future__ import annotations
 
+import ipaddress
+import os
 from dataclasses import dataclass
 from typing import Callable, Optional
+from urllib.parse import urlparse
 
 import httpx
+
+_BLOCKED_METADATA_HOSTS = {"169.254.169.254", "metadata.google.internal", "metadata.internal"}
+
+
+def validate_llm_base_url(base_url: str) -> str:
+    """Restrict LLM URLs to http/https and block cloud-metadata SSRF targets."""
+    cleaned = (base_url or "").strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Invalid LLM base_url '{base_url}': only http:// and https:// URLs are allowed.")
+    host = parsed.hostname.lower()
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"Blocked LLM host '{host}' (SSRF metadata guard).")
+    if os.environ.get("GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS") == "1":
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise ValueError(f"Private LLM IP '{host}' blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.")
+        except ValueError as exc:
+            if "blocked by" in str(exc):
+                raise
+            if host == "localhost":
+                raise ValueError("localhost blocked by GRAPHAXIS_BLOCK_PRIVATE_LLM_URLS=1.") from exc
+    return cleaned
 
 
 @dataclass
@@ -38,7 +65,7 @@ class LLMClient:
                 raise RuntimeError("Mock LLMClient requires `mock_fn`.")
             return self._mock_fn(messages)
 
-        base = self.config.base_url.rstrip("/")
+        base = validate_llm_base_url(self.config.base_url)
         headers = {"Content-Type": "application/json"}
         if self.config.api_key:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
@@ -89,7 +116,7 @@ class LLMClient:
         prov = self.config.provider.lower()
         if prov == "mock":
             return {"ok": True, "provider": "mock", "model": self.config.model}
-        base = self.config.base_url.rstrip("/")
+        base = validate_llm_base_url(self.config.base_url)
         headers = {"Authorization": f"Bearer {self.config.api_key}"} if self.config.api_key else {}
         url = f"{base}/api/tags" if prov == "ollama" else (f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models")
         try:
