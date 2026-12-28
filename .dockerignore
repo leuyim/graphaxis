@@ -1,0 +1,11 @@
+.git
+.github
+.venv
+.pytest_cache
+__pycache__
+*.pyc
+target
+dist
+demo_out
+.memory
+docs/assets/*.bak

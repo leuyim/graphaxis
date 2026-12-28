@@ -125,6 +125,8 @@ def test_bearer_auth_and_static_asset_hygiene() -> None:
     static_dir = Path(__file__).resolve().parent.parent / "python" / "graphaxis" / "server" / "static"
     for f in static_dir.iterdir():
         txt = f.read_text(encoding="utf-8")
-        assert "http://" not in txt and "https://" not in txt, f"External URL found in {f.name}"
+        # Zero external CDN scripts/styles/images/fetch calls (allow attribution anchor to dimworks.org)
+        scrubbed = txt.replace('href="https://www.dimworks.org"', "")
+        assert "http://" not in scrubbed and "https://" not in scrubbed, f"Unexpected external URL found in {f.name}"
         assert "innerHTML" not in txt, f"innerHTML found in {f.name}"
         assert "eval(" not in txt, f"eval() found in {f.name}"

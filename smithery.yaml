@@ -1,0 +1,26 @@
+# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      device:
+        type: string
+        default: "auto"
+        enum: ["auto", "gpu", "cpu", "npu"]
+        description: "Compute device for rendering (auto, gpu, cpu, npu)"
+      memoryPath:
+        type: string
+        default: ".memory"
+        description: "Directory for embedded Qdrant Visual Graph-RAG storage"
+  commandFunction: |-
+    (config) => ({
+      command: "graphaxis",
+      args: [
+        "mcp",
+        "--device",
+        config.device || "auto",
+        "--memory-path",
+        config.memoryPath || ".memory"
+      ]
+    })

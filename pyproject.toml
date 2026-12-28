@@ -4,10 +4,11 @@ build-backend = "maturin"
 
 [project]
 name = "graphaxis"
-version = "0.2.3"
+version = "0.2.4"
 description = "Cartesian, graph-indexed, zero-diffusion graphics engine for LLMs with GPU/CPU dual backends and multi-channel outputs"
 readme = "README.md"
 license = { file = "LICENSE" }
+authors = [{ name = "Dim Works" }]
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
@@ -17,7 +18,8 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/leuyim/graphaxis"
+Homepage = "https://www.dimworks.org"
+Documentation = "https://github.com/leuyim/graphaxis#readme"
 Repository = "https://github.com/leuyim/graphaxis"
 Issues = "https://github.com/leuyim/graphaxis/issues"
 
@@ -34,4 +36,4 @@ graphaxis = "graphaxis.cli:main"
 python-source = "python"
 module-name = "graphaxis._native"
 manifest-path = "crates/graphaxis-py/Cargo.toml"
-features = ["pyo3/extension-module"]
+features = ["pyo3/extension-module", "pyo3/abi3-py310"]

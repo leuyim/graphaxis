@@ -10,5 +10,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 graphaxis-core = { path = "../graphaxis-core" }
-pyo3 = { version = "0.23", features = ["extension-module"] }
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py310"] }
 serde_json = "1.0"
