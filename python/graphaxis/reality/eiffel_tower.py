@@ -23,7 +23,7 @@ N deck1 z=0.40 type=sdf_box tx=0.0 ty=-0.34 w=0.58 h=0.05 fill=4 fill2=5
 N deck2 z=0.42 type=sdf_box tx=0.0 ty=0.06 w=0.30 h=0.04 fill=4 fill2=5
 N deck3 z=0.44 type=sdf_box tx=0.0 ty=0.58 w=0.12 h=0.04 fill=4 fill2=5
 N arch z=0.38 type=sdf_arc tx=0.0 ty=-0.72 r=0.24 thickness=0.025 start_deg=0 end_deg=180 fill=3
-N title z=0.90 type=text tx=0.0 ty=0.84 content="TOUR EIFFEL PARIS" size=32 fill=#ffffff
+N title z=0.90 type=text tx=0.0 ty=0.84 content="TOUR EIFFEL PARIS" size=0.11 bold=true fill=#ffffff
 """
 
 

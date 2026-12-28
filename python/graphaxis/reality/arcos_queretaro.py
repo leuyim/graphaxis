@@ -25,7 +25,7 @@ N arch_3 z=0.34 type=sdf_circle tx=0.22 ty=-0.28 r=0.18 fill=2 fill2=1 angle=-90
 N arch_4 z=0.34 type=sdf_circle tx=0.67 ty=-0.28 r=0.18 fill=2 fill2=1 angle=-90
 N cornice z=0.42 type=sdf_box tx=0.0 ty=0.34 w=2.04 h=0.07 fill=#e09f87 fill2=5 angle=-90
 N parapet z=0.46 type=sdf_box tx=0.0 ty=0.41 w=1.98 h=0.06 fill=4 fill2=5 angle=-90
-N title z=0.90 type=text tx=0.0 ty=0.80 content="LOS ARCOS DE QUERETARO" size=34 fill=#ffffff
+N title z=0.90 type=text tx=0.0 ty=0.80 content="LOS ARCOS DE QUERETARO" size=0.11 bold=true fill=#ffffff
 """
 
 

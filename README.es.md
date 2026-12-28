@@ -145,6 +145,19 @@ Un **Reality Module** ([spec/REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md)) e
 | `800×520` CPU: **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)** | `640×800` CPU: **`40.99 ms` (`ultra_fast`)** · **`54.04 ms` (`balanced`)** · **`77.07 ms` (`studio_max`)** |
 | Slot LoRA: `arcos_queretaro_cantera_v1` | Slot LoRA: `eiffel_tower_paris_v1` |
 
+### Muestra Fotorrealista — Camino D (`Director 3D → Micro-Refinador → Re-Stamp`) y Camino C (`0 VRAM` 2DGS)
+
+> El **Camino D** bloquea cámara, encuadre, geometría y tipografía usando los canales alineados `RGB + Depth + Normals + Masks` de GraphAxis y delega la micro-textura fotográfica a **cualquier** refinador externo (`FLUX`, `SD-Turbo`, `ComfyUI`, `A1111`, `OpenAI-compatible` o un `PhotoRefinerPlugin` propio). El **Camino C** corre **100% en CPU con `0 MB VRAM`** codificando fotografía real a átomos 2D Gaussian Splatting en Rust puro dentro de Qdrant.
+
+#### Camino D — `arcos_queretaro` (`99.2 ms` Director 3D → `Depth + Normals` → DSLR Fiel + Texto Nítido)
+![Tríptico Camino D Arcos de Querétaro](docs/assets/path_d_arcos_queretaro.png)
+
+#### Camino D — `eiffel_tower` (`95.9 ms` Director 3D → `Depth + Normals` → DSLR Fiel + Texto Nítido)
+![Tríptico Camino D Tour Eiffel](docs/assets/path_d_eiffel_tower.png)
+
+#### Camino C — Composición Fotográfica 2DGS `0 VRAM` (`328.0 ms` fit · `8.5 ms` render · `PSNR 32.81 dB` · `SSIM 0.9263`)
+![Composición Fotográfica 2DGS Camino C](docs/assets/path_c_2dgs_photo_compose.png)
+
 ---
 
 ## Recetas Listas para Usar

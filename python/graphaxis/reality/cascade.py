@@ -119,7 +119,7 @@ def _stamp_overlay_title(rgba: np.ndarray, depth: np.ndarray, masks: np.ndarray,
                 type="text",
                 z=0.95,
                 fill="#ffffff",
-                params={"content": clean, "size": max(18, int(round(h * 0.055)))},
+                params={"content": clean, "size": 0.11, "bold": True},
             )
         ]
     )

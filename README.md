@@ -147,6 +147,19 @@ A **Reality Module** ([spec/REALITY_MODULE_v1.md](spec/REALITY_MODULE_v1.md)) pa
 | `800×520` CPU: **`40.27 ms` (`ultra_fast`)** · **`55.08 ms` (`balanced`)** · **`75.10 ms` (`studio_max`)** | `640×800` CPU: **`40.99 ms` (`ultra_fast`)** · **`54.04 ms` (`balanced`)** · **`77.07 ms` (`studio_max`)** |
 | LoRA slot: `arcos_queretaro_cantera_v1` | LoRA slot: `eiffel_tower_paris_v1` |
 
+### Photorealistic Showcase — Path D (`3D Director → Micro-Refiner → Re-Stamp`) & Path C (`0 VRAM` 2DGS)
+
+> **Path D** locks camera, framing, geometry, and typography using GraphAxis's aligned `RGB + Depth + Normals + Masks` channels while delegating photorealistic surface micro-texture to **any** external refiner (`FLUX`, `SD-Turbo`, `ComfyUI`, `A1111`, `OpenAI-compatible`, or custom `PhotoRefinerPlugin`). **Path C** runs **100% on CPU with `0 MB VRAM`** by encoding real photography into pure-Rust 2D Gaussian Splatting atoms inside Qdrant.
+
+#### Path D — `arcos_queretaro` (`99.2 ms` 3D Director → `Depth + Normals` → Geometry-Locked DSLR + Crisp Re-Stamp)
+![Path D Arcos de Querétaro Triptych](docs/assets/path_d_arcos_queretaro.png)
+
+#### Path D — `eiffel_tower` (`95.9 ms` 3D Director → `Depth + Normals` → Geometry-Locked DSLR + Crisp Re-Stamp)
+![Path D Tour Eiffel Triptych](docs/assets/path_d_eiffel_tower.png)
+
+#### Path C — Pure-Rust `0 VRAM` 2DGS Photographic Composition (`328.0 ms` fit · `8.5 ms` render · `PSNR 32.81 dB` · `SSIM 0.9263`)
+![Path C 2DGS Photographic Composition](docs/assets/path_c_2dgs_photo_compose.png)
+
 ---
 
 ## Plug-and-Play Recipes
