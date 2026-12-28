@@ -1,0 +1,16 @@
+META title="Cyber Sunset" width=1024 height=1024 style=cinematic_3d seed=17 ambient=0.28 vignette=0.22 grain=0.015 bloom=0.8 background=#080c1a
+P 0:#090d24 1:#2a1746 2:#ff4d6d 3:#ff9e00 4:#ffd166 5:#0f172a 6:#1e293b 7:#38bdf8 8:#f8fafc
+M 0:rough=0.9,elev=0.0 1:rough=0.25,metal=0.1,elev=0.25,emissive=0.95 2:rough=0.6,elev=0.18 3:rough=0.15,metal=0.35,elev=0.1,emissive=0.25 4:rough=0.4,elev=0.0,opacity=0.65
+L 0:x=0.0,y=0.24,z=0.85,color=4,intensity=1.5,radius=1.8,kind=point 1:x=-0.5,y=0.6,z=0.9,color=7,intensity=0.45,radius=2.0,kind=directional
+N sky z=0.0 type=bg_grad fill=0 fill2=2 angle=-90 mat=0
+N glow_haze z=0.05 type=gaussian2d tx=0.0 ty=0.18 sx=0.72 sy=0.32 amplitude=0.55 fill=3 mat=1
+N star_a z=0.08 type=gaussian2d tx=-0.62 ty=0.68 sx=0.018 sy=0.018 amplitude=0.95 fill=8 mat=1
+N star_b z=0.08 type=gaussian2d tx=0.54 ty=0.74 sx=0.015 sy=0.015 amplitude=0.9 fill=8 mat=1
+N star_c z=0.08 type=gaussian2d tx=-0.22 ty=0.82 sx=0.012 sy=0.012 amplitude=0.85 fill=7 mat=1
+N star_d z=0.08 type=gaussian2d tx=0.28 ty=0.62 sx=0.014 sy=0.014 amplitude=0.8 fill=4 mat=1
+N sun z=0.12 type=sdf_circle tx=0.0 ty=0.22 r=0.29 fill=4 fill2=2 angle=-90 mat=1
+N mtn_far z=0.25 type=fbm_ridge base_y=-0.05 amp=0.34 freq=2.2 octaves=5 seed=7 ridge=true bottom_y=-1.2 fill=1 mat=2
+N mtn_near z=0.35 type=fbm_ridge base_y=-0.22 amp=0.26 freq=3.1 octaves=6 seed=21 ridge=true bottom_y=-1.2 fill=5 mat=2
+N water z=0.45 type=sdf_box tx=0.0 ty=-0.62 w=2.4 h=0.76 fill=0 fill2=6 angle=90 mat=3
+N reflection z=0.48 type=gaussian2d tx=0.0 ty=-0.42 sx=0.42 sy=0.16 amplitude=0.55 fill=3 mat=1
+N ripples z=0.52 type=noise_field freq=5.5 octaves=3 seed=9 threshold=0.50 scale_alpha=0.55 mode=ripple y_min=-1.0 y_max=-0.24 fill=7 mat=4

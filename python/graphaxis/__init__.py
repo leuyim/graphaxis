@@ -27,6 +27,21 @@ from .understand import (
     analyze_render,
     summarize_for_llm,
 )
+from .memory import (
+    GraphMemoryStore,
+    MemoryHit,
+    compute_structural_vector,
+    compute_text_vector,
+)
+from .experts import (
+    ExpertRegistry,
+    LoadedExpert,
+    StackedExpertContext,
+    apply_style_dna,
+    create_expert_from_images,
+    expand_macro,
+    stack_experts,
+)
 
 __all__ = [
     "__version__",
@@ -54,4 +69,15 @@ __all__ = [
     "summarize_for_llm",
     "DualVerifier",
     "RefinementSession",
+    "GraphMemoryStore",
+    "MemoryHit",
+    "compute_structural_vector",
+    "compute_text_vector",
+    "ExpertRegistry",
+    "LoadedExpert",
+    "StackedExpertContext",
+    "stack_experts",
+    "expand_macro",
+    "apply_style_dna",
+    "create_expert_from_images",
 ]

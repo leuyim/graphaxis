@@ -1,0 +1,12 @@
+META title="Symmetric Cartesian Sprite" width=512 height=512 style=pixel_crisp seed=11 ambient=0.42 background=#131a2b
+P 0:#131a2b 1:#1f2a44 2:#38bdf8 3:#0ea5e9 4:#fbbf24 5:#f8fafc 6:#0f172a
+M 0:rough=0.9,elev=0.0 1:rough=0.35,elev=0.25,bevel=0.02 2:rough=0.2,elev=0.1,emissive=0.5
+L 0:x=0.3,y=0.6,z=1.2,color=5,intensity=0.95,radius=2.0,kind=directional
+N bg z=0.0 type=bg_grad fill=0 fill2=1 angle=-90 mat=0
+N body z=0.2 type=sdf_rbox tx=0.0 ty=-0.06 w=0.84 h=0.74 corner=0.12 fill=2 fill2=3 angle=-90 mat=1 softness=0.002
+N ear_sym z=0.18 type=sdf_rbox tx=0.34 ty=0.34 w=0.20 h=0.26 corner=0.05 fill=4 mat=1 mirror_x=true softness=0.002
+N visor z=0.35 type=sdf_rbox tx=0.0 ty=0.02 w=0.62 h=0.28 corner=0.06 fill=6 mat=1 softness=0.002
+N eye_sym z=0.48 type=sdf_circle tx=0.15 ty=0.02 r=0.065 fill=5 mat=2 mirror_x=true softness=0.002
+N antenna_s z=0.15 type=sdf_capsule ax=0.0 ay=0.30 bx=0.0 by=0.54 r=0.03 fill=4 mat=1 softness=0.002
+N antenna_tip z=0.4 type=sdf_circle tx=0.0 ty=0.58 r=0.075 fill=4 mat=2 softness=0.002
+N foot_sym z=0.16 type=sdf_rbox tx=0.22 ty=-0.50 w=0.22 h=0.16 corner=0.04 fill=4 mat=1 mirror_x=true softness=0.002

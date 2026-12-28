@@ -1,0 +1,2 @@
+N {{id}} z=0.3 type=sdf_rbox tx={{tx}} ty={{ty}} w=0.68 h=0.40 corner=0.05 fill=#1e293b fill2={{accent}} angle=-90 mat=1
+N {{id}}_lbl z=0.72 type=text center_in={{id}} content="{{label}}" size=0.056 bold=true color=#f8fafc box_w=0.62

@@ -1,0 +1,17 @@
+META title="GraphAxis Architecture" width=1024 height=640 style=swiss_vector seed=7 ambient=0.38 background=#0f172a
+P 0:#0f172a 1:#1e293b 2:#0c4a6e 3:#14532d 4:#78350f 5:#3b0764 6:#f8fafc 7:#38bdf8 8:#22c55e 9:#a855f7
+M 0:rough=0.9,elev=0.0 1:rough=0.35,metal=0.12,elev=0.32,bevel=0.04 2:rough=0.25,metal=0.2,elev=0.15,emissive=0.35
+L 0:x=0.0,y=0.9,z=1.3,color=6,intensity=1.0,radius=2.6,kind=directional
+N bg z=0.0 type=bg_grad fill=0 fill2=1 angle=-90 mat=0
+N title z=0.7 type=text tx=0.0 ty=0.78 content="GraphAxis Pipeline" size=0.105 bold=true color=6
+N link_1 z=0.15 type=sdf_capsule ax=-0.95 ay=0.08 bx=-0.38 by=0.08 r=0.014 fill=7 mat=2
+N link_2 z=0.15 type=sdf_capsule ax=0.05 ay=0.08 bx=0.58 by=0.08 r=0.014 fill=8 mat=2
+N link_3 z=0.15 type=bezier ax=0.0 ay=-0.12 bx=0.0 by=-0.32 cx=0.0 cy=-0.52 width=0.018 fill=9 mat=2
+N box_llm z=0.3 type=sdf_rbox tx=-1.02 ty=0.08 w=0.68 h=0.42 corner=0.05 fill=0 fill2=2 angle=-90 mat=1
+N box_ir z=0.3 type=sdf_rbox tx=0.0 ty=0.08 w=0.72 h=0.42 corner=0.05 fill=0 fill2=3 angle=-90 mat=1
+N box_out z=0.3 type=sdf_rbox tx=1.02 ty=0.08 w=0.68 h=0.42 corner=0.05 fill=0 fill2=4 angle=-90 mat=1
+N box_mem z=0.3 type=sdf_rbox tx=0.0 ty=-0.56 w=1.08 h=0.30 corner=0.05 fill=0 fill2=5 angle=-90 mat=1
+N lbl_llm z=0.72 type=text center_in=box_llm content="Any LLM\n(Ollama/API)" size=0.058 bold=true color=6 box_w=0.62
+N lbl_ir z=0.72 type=text center_in=box_ir content="Cartesian IR\n+ Layout" size=0.058 bold=true color=6 box_w=0.66
+N lbl_out z=0.72 type=text center_in=box_out content="RGB + Depth\nNormals + Masks" size=0.055 bold=true color=6 box_w=0.62
+N lbl_mem z=0.72 type=text center_in=box_mem content="Understand  •  Verify  •  Qdrant RAG" size=0.054 bold=true color=6 box_w=1.0

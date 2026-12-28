@@ -1,0 +1,1 @@
+N {{id}} z=0.25 type=sdf_rbox tx={{tx}} ty={{ty}} w={{w}} h={{h}} corner=0.08 fill={{fill}} fill2={{fill2}} angle=-60 mat=1

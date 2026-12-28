@@ -1,0 +1,6 @@
+META title="Photo Overlay Badge" width=512 height=512 style=swiss_vector seed=5 ambient=0.35 background=#0f172a
+P 0:#0f172a 1:#1e293b 2:#ec4899 3:#f8fafc
+M 0:rough=0.9,elev=0.0 1:rough=0.25,elev=0.3,bevel=0.04
+N bg z=0.0 type=bg_grad fill=0 fill2=1 angle=-90 mat=0
+N badge z=0.8 type=sdf_rbox tx=0.0 ty=0.68 w=1.18 h=0.20 corner=0.06 fill=2 mat=1
+N badge_txt z=0.9 type=text center_in=badge content="LIMITED EDITION" size=0.068 bold=true color=0 box_w=1.06

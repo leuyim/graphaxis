@@ -1,0 +1,28 @@
+id: photo_editor
+version: "1.0.0"
+name: "Non-Destructive Photo Editor"
+description: "OKLCH luminance-preserving recoloring, bokeh, harmonic cleanup, and WCAG-verified overlays."
+license: MIT
+style_dna:
+  preset: swiss_vector
+  palette_hints: ["#0f172a", "#f8fafc", "#ec4899", "#f59e0b", "#38bdf8"]
+  ambient: 0.35
+  grain: 0.005
+  vignette: 0.1
+  bloom: 0.15
+directives:
+  - "Preserve untouched pixels bit-identically during localized edits."
+  - "Use OKLCH recoloring to retain real folds, lighting, and surface texture."
+  - "Place text badges over dark/high-contrast pill containers (WCAG >= 4.5)."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.50
+  max_occluded_ratio: 0.25
+macros:
+  - name: promo_badge
+    file: macros/promo_badge.gax
+    description: "Top-centered dark pill overlay badge with bold text"
+exemplars:
+  - id: recolor_overlay
+    file: exemplars/recolor_overlay.gax
+    tags: ["photo", "edit", "overlay", "badge", "recolor", "bokeh", "foto", "editar", "etiqueta"]

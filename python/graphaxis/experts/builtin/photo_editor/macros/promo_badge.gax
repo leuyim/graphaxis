@@ -1,0 +1,2 @@
+N badge z=0.8 type=sdf_rbox tx=0.0 ty={{ty}} w=1.08 h=0.18 corner=0.05 fill={{bg}}
+N badge_txt z=0.9 type=text center_in=badge content="{{text}}" size=0.062 bold=true color={{fg}} box_w=0.98

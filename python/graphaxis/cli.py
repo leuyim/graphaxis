@@ -13,8 +13,10 @@ from PIL import Image
 from .demos import DEMO_SCENES
 from .edit import EditOp, HybridImageEditor
 from .engine.router import GraphAxisEngine, probe_devices
+from .experts import ExpertRegistry, create_expert_from_images, stack_experts
 from .img2graph import image_to_graph
 from .ir.parser import load_scene, scene_to_gax
+from .memory import GraphMemoryStore
 from .understand import DualVerifier, RefinementSession, analyze_image, analyze_render, summarize_for_llm
 
 
@@ -100,6 +102,54 @@ def cmd_demo(args: argparse.Namespace) -> int:
     print(
         f"  [OK] phase2/verifier rollback demo: bad_patch accepted={bad_step.accepted} "
         f"rolled_back={bad_step.rolled_back} best_score={bad_step.best_score_after:.3f}"
+    )
+
+    # Phase 3 showcase: Qdrant Visual Graph-RAG + Expert Stacking + create-expert
+    p3_dir = out_dir / "phase3"
+    p3_dir.mkdir(parents=True, exist_ok=True)
+    mem_dir = p3_dir / "memory"
+    store = GraphMemoryStore(path=mem_dir)
+    reg = ExpertRegistry()
+    indexed = 0
+    for exp in reg.list_experts():
+        for ex_ref in exp.manifest.exemplars:
+            gax_txt = exp.exemplars.get(ex_ref.id, "")
+            if not gax_txt:
+                continue
+            sc = load_scene(gax_txt)
+            res_ex = engine.render(sc)
+            ver = DualVerifier().verify(res_ex)
+            if store.index_scene(
+                sc,
+                point_id=f"{exp.manifest.id}:{ex_ref.id}",
+                prompt=" ".join(ex_ref.tags) + " " + exp.manifest.description,
+                tags=ex_ref.tags,
+                expert_id=exp.manifest.id,
+                verified=ver.passed,
+                rgba=res_ex.rgba,
+            ):
+                indexed += 1
+    hits = store.search_by_prompt("atardecer sobre montañas con reflejo", limit=2, min_score=0.35)
+    top_hit = f"{hits[0].point_id} (score={hits[0].score:.3f})" if hits else "none"
+    print(f"  [OK] phase3/qdrant ({store.backend_mode}): indexed={indexed} | es_query_top={top_hit}")
+
+    stacked = stack_experts(["marketing_ui:1.0", "illustration_landscape:0.5"], reg)
+    ctx_txt = stacked.build_llm_context("anuncio de lanzamiento con atardecer", memory_store=store, max_exemplars=2)
+    (p3_dir / "stacked_context.txt").write_text(ctx_txt + "\n", encoding="utf-8")
+
+    custom_pack = create_expert_from_images(
+        "sunset_sculpture_style",
+        "Sunset Sculpture Style",
+        [out_dir / "01_cyber_sunset.png", out_dir / "05_sdf_sculpture.png"],
+        p3_dir / "custom_pack",
+        n_primitives=32,
+        device=args.device,
+        memory_store=store,
+    )
+    store.close()
+    print(
+        f"  [OK] phase3/create-expert: '{custom_pack.manifest.id}' -> "
+        f"{len(custom_pack.exemplars)} exemplars, palette={custom_pack.manifest.style_dna.get('palette_hints', [])[:4]}"
     )
     return 0
 
@@ -247,6 +297,92 @@ def cmd_edit(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_experts(args: argparse.Namespace) -> int:
+    extra = [args.experts_dir] if args.experts_dir else None
+    reg = ExpertRegistry(extra_dirs=extra)
+    if args.experts_action == "list":
+        for ex in reg.list_experts():
+            m = ex.manifest
+            print(
+                f"{m.id:24s} v{m.version} | macros={len(ex.macros)} exemplars={len(ex.exemplars)} | {m.name}"
+            )
+        return 0
+    if args.experts_action == "show":
+        stacked = stack_experts(args.specs, reg)
+        store = GraphMemoryStore(path=args.memory_path) if args.memory_path else None
+        print(stacked.build_llm_context(args.prompt or "", memory_store=store))
+        if store is not None:
+            store.close()
+        return 0
+    return 1
+
+
+def cmd_create_expert(args: argparse.Namespace) -> int:
+    src = Path(args.from_dir)
+    imgs = sorted(p for p in src.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
+    if not imgs:
+        print(f"No images found in {src}", file=sys.stderr)
+        return 1
+    store = GraphMemoryStore(path=args.memory_path) if args.memory_path else None
+    pack = create_expert_from_images(
+        args.id,
+        args.name,
+        imgs,
+        args.output,
+        mode=args.mode,
+        n_primitives=args.n_primitives,
+        description=args.description,
+        device=args.device,
+        memory_store=store,
+    )
+    if store is not None:
+        store.close()
+    print(f"Created Expert Pack '{pack.manifest.id}' at {pack.root_dir} ({len(pack.exemplars)} exemplars)")
+    return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    store = GraphMemoryStore(path=args.memory_path, url=args.qdrant_url)
+    try:
+        if args.memory_action == "index":
+            reg = ExpertRegistry(extra_dirs=[args.experts_dir] if args.experts_dir else None)
+            engine = GraphAxisEngine(device=args.device)
+            count = 0
+            for exp in reg.list_experts():
+                for ex_ref in exp.manifest.exemplars:
+                    gax = exp.exemplars.get(ex_ref.id, "")
+                    if not gax:
+                        continue
+                    sc = load_scene(gax)
+                    res = engine.render(sc)
+                    ver = DualVerifier().verify(res)
+                    ok = store.index_scene(
+                        sc,
+                        point_id=f"{exp.manifest.id}:{ex_ref.id}",
+                        prompt=" ".join(ex_ref.tags) + " " + exp.manifest.description,
+                        tags=ex_ref.tags,
+                        expert_id=exp.manifest.id,
+                        verified=ver.passed,
+                        rgba=res.rgba,
+                    )
+                    if ok:
+                        count += 1
+            print(f"Indexed {count} verified exemplar(s) into {store.backend_mode} (total={store.count()})")
+            return 0
+        if args.memory_action == "search":
+            hits = store.search_by_prompt(
+                args.query,
+                limit=args.limit,
+                min_score=args.min_score,
+                expert_ids=args.expert or None,
+            )
+            print(json.dumps([h.model_dump() for h in hits], indent=2))
+            return 0
+    finally:
+        store.close()
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="graphaxis", description="Zero-diffusion Cartesian graphics engine for LLMs")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -311,6 +447,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_ed.add_argument("--ops", default=None, help="JSON file with EditOp list")
     p_ed.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
     p_ed.set_defaults(func=cmd_edit)
+
+    p_exp = sub.add_parser("experts", help="List or inspect/stack Expert Packs (.gpack)")
+    p_exp.add_argument("--experts-dir", default=None)
+    exp_sub = p_exp.add_subparsers(dest="experts_action", required=True)
+    p_exp_ls = exp_sub.add_parser("list", help="List discovered Expert Packs")
+    p_exp_ls.set_defaults(func=cmd_experts)
+    p_exp_sh = exp_sub.add_parser("show", help="Show stacked LLM context for experts")
+    p_exp_sh.add_argument("specs", nargs="+", help="Expert specs like marketing_ui:1.0 pixel_art:0.5")
+    p_exp_sh.add_argument("--prompt", default="")
+    p_exp_sh.add_argument("--memory-path", default=None)
+    p_exp_sh.set_defaults(func=cmd_experts)
+
+    p_ce = sub.add_parser("create-expert", help="Create a training-free .gpack Expert Pack from images")
+    p_ce.add_argument("id")
+    p_ce.add_argument("--name", required=True)
+    p_ce.add_argument("--from-dir", required=True)
+    p_ce.add_argument("-o", "--output", required=True)
+    p_ce.add_argument("--mode", default="hybrid", choices=["gaussians", "regions", "hybrid"])
+    p_ce.add_argument("--n-primitives", type=int, default=40)
+    p_ce.add_argument("--description", default="")
+    p_ce.add_argument("--memory-path", default=None)
+    p_ce.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_ce.set_defaults(func=cmd_create_expert)
+
+    p_mem = sub.add_parser("memory", help="Manage Qdrant Visual Graph-RAG memory")
+    p_mem.add_argument("--memory-path", default=".memory")
+    p_mem.add_argument("--qdrant-url", default=None)
+    mem_sub = p_mem.add_subparsers(dest="memory_action", required=True)
+    p_mi = mem_sub.add_parser("index", help="Index verified Expert Pack exemplars into Qdrant")
+    p_mi.add_argument("--experts-dir", default=None)
+    p_mi.add_argument("--device", default="auto", choices=["auto", "gpu", "cpu", "npu"])
+    p_mi.set_defaults(func=cmd_memory)
+    p_ms = mem_sub.add_parser("search", help="Semantic bilingual search over verified graphs")
+    p_ms.add_argument("query")
+    p_ms.add_argument("--expert", action="append")
+    p_ms.add_argument("--limit", type=int, default=3)
+    p_ms.add_argument("--min-score", type=float, default=0.35)
+    p_ms.set_defaults(func=cmd_memory)
     return p
 
 

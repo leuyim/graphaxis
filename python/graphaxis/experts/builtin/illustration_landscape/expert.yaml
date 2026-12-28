@@ -1,0 +1,28 @@
+id: illustration_landscape
+version: "1.0.0"
+name: "Atmospheric Landscape Illustrator"
+description: "Cinematic 2.5D skies, fBM ridged mountains, emissive sun halos, reflections, and water ripples."
+license: MIT
+style_dna:
+  preset: cinematic_3d
+  palette_hints: ["#090d24", "#2a1746", "#ff4d6d", "#ff9e00", "#ffd166", "#0f172a", "#38bdf8"]
+  ambient: 0.28
+  grain: 0.015
+  vignette: 0.22
+  bloom: 0.8
+directives:
+  - "Layer depth cleanly from sky (z=0.0) to far ridges (z=0.25), near ridges (z=0.35), and water (z=0.45+)."
+  - "Pair emissive sun/horizon discs with soft gaussian2d glow halos."
+  - "Clip water ripple noise_field nodes with y_min/y_max so sky stays crisp."
+verification:
+  min_contrast_ratio: 3.0
+  min_entropy: 1.2
+  max_occluded_ratio: 0.30
+macros:
+  - name: sunset_sky
+    file: macros/sunset_sky.gax
+    description: "Backdrop gradient + atmospheric halo + glowing sun"
+exemplars:
+  - id: cyber_sunset
+    file: exemplars/cyber_sunset.gax
+    tags: ["sunset", "landscape", "mountains", "water", "reflection", "atardecer", "montañas", "paisaje", "agua", "reflejo"]

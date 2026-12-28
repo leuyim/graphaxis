@@ -1,0 +1,31 @@
+id: marketing_ui
+version: "1.0.0"
+name: "Marketing & UI Designer"
+description: "High-contrast social posters, launch banners, glassmorphic cards, and crisp CTA buttons."
+license: MIT
+style_dna:
+  preset: swiss_vector
+  palette_hints: ["#0b1120", "#162447", "#38bdf8", "#f59e0b", "#f8fafc", "#cbd5e1"]
+  ambient: 0.35
+  grain: 0.008
+  vignette: 0.12
+  bloom: 0.25
+directives:
+  - "Maintain clear visual hierarchy using relative layout constraints (below, center_in)."
+  - "Ensure all text overlays pass WCAG AA contrast (>= 4.5)."
+  - "Keep generous margins around focal cards and CTA buttons."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.55
+  max_occluded_ratio: 0.25
+macros:
+  - name: glass_card
+    file: macros/glass_card.gax
+    description: "Centered elevated rounded card container"
+  - name: cta_button
+    file: macros/cta_button.gax
+    description: "High-contrast pill CTA button with label"
+exemplars:
+  - id: launch_poster
+    file: exemplars/launch_poster.gax
+    tags: ["marketing", "poster", "vertical", "ui", "card", "cta", "cartel", "anuncio"]

@@ -1,0 +1,27 @@
+id: tech_diagrams
+version: "1.0.0"
+name: "Technical Architecture Diagrams"
+description: "Clean Cartesian system diagrams, pipelines, boxes, connectors, and multiline labels."
+license: MIT
+style_dna:
+  preset: swiss_vector
+  palette_hints: ["#0f172a", "#1e293b", "#38bdf8", "#22c55e", "#f59e0b", "#a855f7", "#f8fafc"]
+  ambient: 0.38
+  grain: 0.0
+  vignette: 0.05
+  bloom: 0.15
+directives:
+  - "Align sibling nodes on equal y rows or equal x columns in Cartesian space."
+  - "Use center_in constraints for node text labels and capsule/bezier connectors."
+verification:
+  min_contrast_ratio: 3.0
+  min_entropy: 0.45
+  max_occluded_ratio: 0.20
+macros:
+  - name: service_box
+    file: macros/service_box.gax
+    description: "Labeled rounded service node"
+exemplars:
+  - id: pipeline_diagram
+    file: exemplars/pipeline_diagram.gax
+    tags: ["diagram", "architecture", "pipeline", "flow", "diagrama", "arquitectura", "sistema"]

@@ -1,0 +1,2 @@
+N visor z=0.35 type=sdf_rbox tx=0.0 ty={{ty}} w=0.62 h=0.28 corner=0.06 fill=#0f172a mat=1 softness=0.002
+N eye_sym z=0.48 type=sdf_circle tx=0.15 ty={{ty}} r=0.065 fill={{eye_col}} mat=2 mirror_x=true softness=0.002

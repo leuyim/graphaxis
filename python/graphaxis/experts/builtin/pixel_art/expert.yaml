@@ -1,0 +1,27 @@
+id: pixel_art
+version: "1.0.0"
+name: "Symmetric Pixel & Sprite Artist"
+description: "Crisp low-softness mascots, icons, and bilateral symmetric sprites centered on x=0."
+license: MIT
+style_dna:
+  preset: pixel_crisp
+  palette_hints: ["#131a2b", "#38bdf8", "#0ea5e9", "#fbbf24", "#f8fafc", "#0f172a"]
+  ambient: 0.42
+  grain: 0.0
+  vignette: 0.06
+  bloom: 0.2
+directives:
+  - "Center characters on x=0 and leverage mirror_x=true for exact bilateral symmetry."
+  - "Use low softness (0.002) for crisp pixel-clean silhouettes."
+verification:
+  min_contrast_ratio: 3.0
+  min_entropy: 0.40
+  max_occluded_ratio: 0.25
+macros:
+  - name: symmetric_visor
+    file: macros/symmetric_visor.gax
+    description: "Rounded visor with bilaterally mirrored glowing eyes"
+exemplars:
+  - id: pixel_sprite
+    file: exemplars/pixel_sprite.gax
+    tags: ["pixel", "sprite", "robot", "mascot", "icon", "symmetric", "mascota", "icono"]
