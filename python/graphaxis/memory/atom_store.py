@@ -381,6 +381,42 @@ class VisualAtomStore:
         with self._lock:
             return len(self._mem_atoms)
 
+    def register_2dgs_image(
+        self,
+        atom_id: str,
+        rgba: np.ndarray,
+        *,
+        name: str,
+        description: str = "",
+        tags: Optional[list[str]] = None,
+        n_gaussians: int = 1024,
+        steps: int = 80,
+        max_dim: int = 256,
+        verified: bool = True,
+    ) -> tuple[VisualAtom, Any]:
+        """Fit an image into a compact 2DGS atom and store it in Qdrant Visual Atom Store."""
+        from ..splat2d import fit_image_to_2dgs
+
+        ga, _ = fit_image_to_2dgs(
+            rgba,
+            n_gaussians=n_gaussians,
+            steps=steps,
+            max_dim=max_dim,
+            atom_id=atom_id,
+            tags=tags,
+        )
+        va = VisualAtom(
+            atom_id=atom_id,
+            kind="gs2d",
+            name=name,
+            description=description,
+            tags=list(tags or []),
+            gs2d=ga.model_dump(),
+            verified=verified,
+        )
+        self.upsert_atom(va, verified=verified)
+        return va, ga
+
     def close(self) -> None:
         with self._lock:
             if self.client is not None:

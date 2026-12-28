@@ -1,3 +1,4 @@
+use graphaxis_core::mesh3d::{render_mesh3d, MeshCameraCfg, MeshMatCfg};
 use graphaxis_core::splat2d::{fit_2dgs, render_2dgs, Gaussian2D};
 use graphaxis_core::{probe_gpu_devices, render_scene_auto, SceneGraph};
 use pyo3::exceptions::PyValueError;
@@ -119,11 +120,62 @@ fn fit_2dgs_native<'py>(
     Ok(d)
 }
 
+#[pyfunction]
+#[pyo3(signature = (mesh_bytes, format, width, height, cam_json="{}", mat_json="{}", tex_rgba=None, tex_w=0, tex_h=0, hdri_rgba=None, hdri_w=0, hdri_h=0))]
+fn render_mesh3d_native<'py>(
+    py: Python<'py>,
+    mesh_bytes: &[u8],
+    format: &str,
+    width: u32,
+    height: u32,
+    cam_json: &str,
+    mat_json: &str,
+    tex_rgba: Option<&[u8]>,
+    tex_w: u32,
+    tex_h: u32,
+    hdri_rgba: Option<&[u8]>,
+    hdri_w: u32,
+    hdri_h: u32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let cam: MeshCameraCfg = serde_json::from_str(cam_json)
+        .map_err(|e| PyValueError::new_err(format!("Invalid mesh camera JSON: {e}")))?;
+    let mat: MeshMatCfg = serde_json::from_str(mat_json)
+        .map_err(|e| PyValueError::new_err(format!("Invalid mesh material JSON: {e}")))?;
+    let tex = tex_rgba.map(|b| (b, tex_w, tex_h));
+    let hdri = hdri_rgba.map(|b| (b, hdri_w, hdri_h));
+    let out = render_mesh3d(mesh_bytes, format, width, height, &cam, &mat, tex, hdri)
+        .map_err(PyValueError::new_err)?;
+    let depth_bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            out.depth.as_ptr() as *const u8,
+            out.depth.len() * std::mem::size_of::<f32>(),
+        )
+    };
+    let mask_bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(
+            out.masks.as_ptr() as *const u8,
+            out.masks.len() * std::mem::size_of::<u32>(),
+        )
+    };
+    let d = PyDict::new(py);
+    d.set_item("width", out.width)?;
+    d.set_item("height", out.height)?;
+    d.set_item("rgba", PyBytes::new(py, &out.rgba))?;
+    d.set_item("depth", PyBytes::new(py, depth_bytes))?;
+    d.set_item("normals", PyBytes::new(py, &out.normals))?;
+    d.set_item("masks", PyBytes::new(py, mask_bytes))?;
+    d.set_item("triangle_count", out.triangle_count)?;
+    d.set_item("bvh_nodes", out.bvh_nodes)?;
+    d.set_item("render_ms", out.render_ms)?;
+    Ok(d)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_scene, m)?)?;
     m.add_function(wrap_pyfunction!(probe_hardware, m)?)?;
     m.add_function(wrap_pyfunction!(render_2dgs_native, m)?)?;
     m.add_function(wrap_pyfunction!(fit_2dgs_native, m)?)?;
+    m.add_function(wrap_pyfunction!(render_mesh3d_native, m)?)?;
     Ok(())
 }

@@ -30,8 +30,9 @@ from ..ir import apply_patch, heal_scene, scene_to_gax
 from ..llm import AgenticGraphGenerator, LLMClient, LLMConfig
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
+from ..mesh3d import MeshMaterial, generate_torus_knot_glb, render_mesh_bytes
 from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
-from ..splat2d import fit_image_to_2dgs, render_2dgs
+from ..splat2d import AtomPlacement, compose_2dgs_scene, fit_image_to_2dgs, render_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, select_regions_semantic, summarize_for_llm
 
 Image.MAX_IMAGE_PIXELS = 4096 * 4096 * 2
@@ -142,6 +143,15 @@ class UnderstandRequest(BaseModel):
     device: Optional[str] = Field(default=None, max_length=32)
 
 
+class Compose2DGSRequest(BaseModel):
+    placements: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
+    backdrop_gax: Optional[str] = Field(default=None, max_length=524_288)
+    width: int = Field(default=512, ge=16, le=2048)
+    height: int = Field(default=512, ge=16, le=2048)
+    vignette: float = Field(default=0.14, ge=0.0, le=1.0)
+    device: Optional[str] = Field(default=None, max_length=32)
+
+
 class SvgImportRequest(BaseModel):
     svg: str = Field(max_length=1_048_576)
     width: Optional[int] = Field(default=None, ge=16, le=4096)
@@ -225,7 +235,7 @@ def create_app(
         if cl_header:
             try:
                 cl = int(cl_header)
-                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits", "/v1/graph/fit_2dgs", "/v1/graph/select_regions") else _MAX_JSON_BODY_BYTES
+                limit = _MAX_B64_BODY_BYTES if path in ("/v1/graph/understand", "/v1/graph/img2graph", "/v1/images/edits", "/v1/graph/fit_2dgs", "/v1/graph/select_regions", "/v1/graph/render_mesh3d") else _MAX_JSON_BODY_BYTES
                 if cl > limit:
                     return _apply_sec_headers(JSONResponse({"detail": "Request payload too large."}, status_code=413), path)
             except ValueError:
@@ -713,5 +723,82 @@ def create_app(
             return sel.model_dump()
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"select_regions failed: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/render_mesh3d")
+    async def v1_graph_render_mesh3d(
+        mesh: Optional[UploadFile] = File(None),
+        preset: Optional[str] = Form(None),
+        mesh_format: Optional[str] = Form(None),
+        width: int = Form(512),
+        height: int = Form(512),
+        metallic: float = Form(0.82),
+        roughness: float = Form(0.22),
+        sky: str = Form("studio"),
+        texture: Optional[UploadFile] = File(None),
+        hdri: Optional[UploadFile] = File(None),
+    ):
+        try:
+            if mesh is not None:
+                m_bytes = await mesh.read(16 * 1024 * 1024 + 1)
+                if len(m_bytes) > 16 * 1024 * 1024:
+                    raise HTTPException(status_code=413, detail="Mesh exceeds 16 MiB limit.")
+                fname = (mesh.filename or "").lower()
+                fmt = (mesh_format or ("obj" if fname.endswith(".obj") else "glb")).lower()
+            elif preset == "torus_knot":
+                m_bytes = generate_torus_knot_glb(
+                    metallic=max(0.0, min(1.0, float(metallic))),
+                    roughness=max(0.05, min(1.0, float(roughness))),
+                )
+                fmt = "glb"
+            else:
+                raise HTTPException(status_code=400, detail="Provide 'mesh' file upload or preset='torus_knot'.")
+            tex_arr = _safe_open_image(await _read_upload_bounded(texture)) if texture is not None else None
+            hdri_arr = _safe_open_image(await _read_upload_bounded(hdri)) if hdri is not None else None
+            mat = MeshMaterial(
+                metallic=max(0.0, min(1.0, float(metallic))),
+                roughness=max(0.05, min(1.0, float(roughness))),
+                sky=sky if sky in ("studio", "white_studio", "sunset", "cyber", "night") else "studio",  # type: ignore[arg-type]
+            )
+            res_m = render_mesh_bytes(
+                m_bytes,
+                fmt,
+                width=max(16, min(2048, int(width))),
+                height=max(16, min(2048, int(height))),
+                material=mat,
+                texture_rgba=tex_arr,
+                hdri_rgba=hdri_arr,
+            )
+            return {
+                "rgb_png_b64": _png_b64(res_m.rgba, "RGBA"),
+                "triangle_count": res_m.triangle_count,
+                "bvh_nodes": res_m.bvh_nodes,
+                "render_ms": res_m.render_ms,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"render_mesh3d failed: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/compose_2dgs")
+    def v1_graph_compose_2dgs(req: Compose2DGSRequest):
+        try:
+            placements = [AtomPlacement.model_validate(item) for item in req.placements]
+            c_res = compose_2dgs_scene(
+                placements,
+                backdrop_gax=req.backdrop_gax,
+                store=atom_store,
+                width=req.width,
+                height=req.height,
+                vignette=req.vignette,
+                device=req.device or device,
+            )
+            return {
+                "rgb_png_b64": _png_b64(c_res.rgba, "RGBA"),
+                "atoms_composed": c_res.atoms_composed,
+                "compose_ms": c_res.compose_ms,
+                "warnings": c_res.warnings,
+            }
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"compose_2dgs failed: {sanitize_error_message(exc)}") from exc
 
     return app

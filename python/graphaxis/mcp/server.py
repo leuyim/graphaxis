@@ -21,8 +21,9 @@ from ..img2graph import image_to_graph
 from ..ir import apply_patch, gax_syntax_reference, heal_scene, scene_to_gax
 from ..llm.adapter import sanitize_error_message
 from ..memory import GraphMemoryStore, VisualAtomStore
+from ..mesh3d import MeshMaterial, generate_torus_knot_glb, render_mesh_bytes
 from ..plugins import HybridDirectorPipeline, RefinerConfig, UniversalPhotoRefiner
-from ..splat2d import fit_image_to_2dgs
+from ..splat2d import AtomPlacement, compose_2dgs_scene, fit_image_to_2dgs
 from ..understand import DualVerifier, analyze_image, analyze_render, summarize_for_llm
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -178,6 +179,37 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "preserve_text": {"type": "boolean", "default": True},
             },
             "required": ["gax"],
+        },
+    },
+    {
+        "name": "render_mesh3d",
+        "description": "Render an `.obj`/`.glb` 3D mesh (base64 or `preset='torus_knot'`) using pure-Rust AABB BVH PBR raytracing (0 VRAM).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mesh_b64": {"type": "string"},
+                "format": {"type": "string", "enum": ["obj", "glb"], "default": "glb"},
+                "preset": {"type": "string", "enum": ["torus_knot"]},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+                "metallic": {"type": "number", "default": 0.82},
+                "roughness": {"type": "number", "default": 0.22},
+                "sky": {"type": "string", "enum": ["studio", "white_studio", "sunset", "cyber", "night"], "default": "studio"},
+            },
+        },
+    },
+    {
+        "name": "compose_2dgs",
+        "description": "Compose verified 2DGS atoms from Qdrant Visual Atom Store with OKLCH recolor, soft drop shadows, and backdrop (0 VRAM).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "placements": {"type": "array", "items": {"type": "object"}},
+                "backdrop_gax": {"type": "string"},
+                "width": {"type": "integer", "default": 512},
+                "height": {"type": "integer", "default": 512},
+            },
+            "required": ["placements"],
         },
     },
 ]
@@ -551,6 +583,76 @@ class GraphAxisMCPServer:
                 "content": [
                     {"type": "text", "text": json.dumps(payload, indent=2)},
                     {"type": "image", "data": _png_b64(res.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "render_mesh3d":
+            w = _safe_int_param(args.get("width"), "width", 512, 16, 2048)
+            h = _safe_int_param(args.get("height"), "height", 512, 16, 2048)
+            if args.get("preset") == "torus_knot":
+                data = generate_torus_knot_glb(
+                    metallic=max(0.0, min(1.0, float(args.get("metallic", 0.85)))),
+                    roughness=max(0.05, min(1.0, float(args.get("roughness", 0.20)))),
+                )
+                fmt = "glb"
+            elif isinstance(args.get("mesh_b64"), str) and args["mesh_b64"].strip():
+                if len(args["mesh_b64"]) > _MAX_B64_IMAGE_CHARS:
+                    raise InvalidParamsError("mesh_b64 exceeds 20 MiB limit.")
+                data = base64.b64decode(args["mesh_b64"], validate=True)
+                fmt = str(args.get("format", "glb")).lower()
+            else:
+                raise InvalidParamsError("Tool 'render_mesh3d' requires 'mesh_b64' or preset='torus_knot'.")
+            mat = MeshMaterial(
+                metallic=max(0.0, min(1.0, float(args.get("metallic", 0.82)))),
+                roughness=max(0.05, min(1.0, float(args.get("roughness", 0.22)))),
+                sky=str(args.get("sky", "studio")),  # type: ignore[arg-type]
+            )
+            res_m = render_mesh_bytes(data, fmt, width=w, height=h, material=mat)
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "triangle_count": res_m.triangle_count,
+                                "bvh_nodes": res_m.bvh_nodes,
+                                "render_ms": res_m.render_ms,
+                            },
+                            indent=2,
+                        ),
+                    },
+                    {"type": "image", "data": _png_b64(res_m.rgba), "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }
+
+        if name == "compose_2dgs":
+            raw_pl = args.get("placements")
+            if not isinstance(raw_pl, list):
+                raise InvalidParamsError("Tool 'compose_2dgs' requires list parameter 'placements'.")
+            placements = [AtomPlacement.model_validate(item) for item in raw_pl[:32]]
+            c_res = compose_2dgs_scene(
+                placements,
+                backdrop_gax=str(args["backdrop_gax"]) if args.get("backdrop_gax") else None,
+                store=self.atom_store,
+                width=_safe_int_param(args.get("width"), "width", 512, 16, 2048),
+                height=_safe_int_param(args.get("height"), "height", 512, 16, 2048),
+            )
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "atoms_composed": c_res.atoms_composed,
+                                "compose_ms": c_res.compose_ms,
+                                "warnings": c_res.warnings,
+                            },
+                            indent=2,
+                        ),
+                    },
+                    {"type": "image", "data": _png_b64(c_res.rgba), "mimeType": "image/png"},
                 ],
                 "isError": False,
             }

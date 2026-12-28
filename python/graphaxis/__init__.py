@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
@@ -45,10 +45,21 @@ from .memory import (
     compute_text_vector,
 )
 from .splat2d import (
+    AtomPlacement,
+    Compose2DGSResult,
     GaussianAtom,
+    compose_2dgs_scene,
     composite_2dgs_atom,
     fit_image_to_2dgs,
     render_2dgs,
+)
+from .mesh3d import (
+    MeshCamera,
+    MeshMaterial,
+    MeshRenderResult,
+    generate_torus_knot_glb,
+    render_mesh_bytes,
+    render_mesh_file,
 )
 from .experts import (
     ExpertRegistry,
@@ -102,9 +113,18 @@ __all__ = [
     "VisualAtom",
     "VisualAtomStore",
     "GaussianAtom",
+    "AtomPlacement",
+    "Compose2DGSResult",
+    "compose_2dgs_scene",
     "fit_image_to_2dgs",
     "render_2dgs",
     "composite_2dgs_atom",
+    "MeshCamera",
+    "MeshMaterial",
+    "MeshRenderResult",
+    "render_mesh_bytes",
+    "render_mesh_file",
+    "generate_torus_knot_glb",
     "compute_structural_vector",
     "compute_text_vector",
     "ExpertRegistry",

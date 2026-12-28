@@ -80,20 +80,31 @@ ROTATE pedestal deg=8
 #### Cinema HDR (`diffusion_curve` + ACES + Bokeh DoF + Bloom)
 <p align="center"><img src="docs/assets/studio_cinema_hdr.png" alt="Studio Cinema HDR" width="380"></p>
 
-#### Pure-Rust Tile-Based 2D Gaussian Splatting (`fit_image_to_2dgs` / `recolor_oklch`, `0 PyTorch / 0 CUDA`)
+#### Pure-Rust Tile-Based 2D Gaussian Splatting (`fit_image_to_2dgs` / `compose_2dgs_scene` / `recolor_oklch`, `0 PyTorch / 0 CUDA`)
 ![2D Gaussian Splatting Comparison](docs/assets/splat2d_v100.png)
 
-```python
-from graphaxis import VisualAtomStore, fit_image_to_2dgs, render_2dgs
+#### Pure-Rust `.obj` / `.glb` AABB BVH PBR Mesh Raytracer + HDRI (`v1.2.0`, `0 MB VRAM`)
+<p align="center"><img src="docs/assets/mesh3d_bvh_pbr.png" alt="Mesh3D BVH PBR Torus Knot" width="420"></p>
 
-# Fit any image into resolution-independent 2D Gaussians on CPU (~477 ms, PSNR 36.5 dB, SSIM 0.977)
+```python
+from graphaxis import (
+    AtomPlacement, MeshCamera, MeshMaterial, VisualAtomStore,
+    compose_2dgs_scene, fit_image_to_2dgs, generate_torus_knot_glb, render_2dgs, render_mesh_bytes,
+)
+
+# 1. Fit any image into resolution-independent 2D Gaussians on CPU (~477 ms, PSNR 36.5 dB, SSIM 0.977)
 atom, _ = fit_image_to_2dgs(rgba, n_gaussians=1500, steps=120, max_dim=256)
 recolored = atom.recolor_oklch("#10b981", strength=0.88, source_hex="#f97316", tolerance=0.32)
 out_512 = render_2dgs(recolored, width=512, height=512)  # ~11.2 ms on CPU!
 
-# Search curated verified 3D/2D/2DGS visual atoms (Qdrant Server -> Embedded -> NumPy cosine)
+# 2. Register & compose reusable 2DGS assets from Qdrant with shadows + OKLCH recolor + lighting
 with VisualAtomStore() as store:
-    hits = store.search("3d soccer ball", kind="gax_3d", limit=3)
+    store.register_2dgs_image("catalog/item", rgba, name="product orb", tags=["product"])
+    comp = compose_2dgs_scene([AtomPlacement(atom_id="catalog/item", dx=-0.2, scale=0.6, drop_shadow=True)], store=store)
+
+# 3. Raytrace any .obj / .glb mesh with AABB BVH + albedo texture + panoramic HDRI (< 100 ms, 0 VRAM!)
+glb = generate_torus_knot_glb(tubular_segments=128, radial_segments=24)
+mesh_res = render_mesh_bytes(glb, "glb", width=640, height=640, camera=MeshCamera(), material=MeshMaterial())
 ```
 
 ---
@@ -152,8 +163,8 @@ Reproduce anytime with `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (
 4. **Deterministic Understanding & Dual Verifier** — exact Cartesian bboxes, pairwise spatial relations, bilateral X symmetry, `occluded_by` identification, `summarize_for_llm()`, style-calibrated anti-FP/anti-FN `DualVerifier`, and `RefinementSession` with automatic *Best-So-Far* rollback.
 5. **9 Built-In Expert Packs (`.gpack`)** — lightweight (<500 KB), training-free domain packs with stackable weights, injection-safe macros, Style DNA (`marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`), plus `create-expert` from images or SVGs.
 6. **Qdrant Visual Graph-RAG & `VisualAtomStore`** — Named Vectors (`semantic` + `structural`), curated verified `gax_3d`, `gax_2d`, and `gs2d` reusable atoms, automatic cascade **`qdrant-server` (SSRF-guarded) → `qdrant-embedded` → `stateless`**, anti-poisoning gate (`verified=True` only), and hybrid vector + token search.
-7. **Universal LLM Adapter, OpenAI Drop-In API, 10-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/refine`, and `/v1/graph/select_regions`, **10 MCP tools** (adding `fit_2dgs`, `search_visual_atoms`, and `refine_scene`), works with Ollama, `llama.cpp`, vLLM, Open WebUI, n8n, Claude, Cursor, Antigravity, and Docker / Hugging Face Spaces.
-8. **Optional Pluggable Micro-Refiner & Zero-SAM Semantic Targeting (`v1.1.0`)** — `HybridDirectorPipeline` (`RGB + Depth + Normals + Masks` → optional 1–4 step refiner via `comfyui`, `a1111`, `openai-compatible`, or `custom` → crisp text/UI re-stamp, graceful fallback to pure math) and `select_regions_semantic` / `EditOp(query=...)` (optional any-LLM + instant bilingual EN/ES deterministic Lab+XY selector, zero GroundingDINO/SAM).
+7. **Universal LLM Adapter, OpenAI Drop-In API, 12-Tool MCP Server & Live Web Studio** — REST routes including `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine`, and `/v1/graph/select_regions`; **12 MCP tools** (adding `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d`, and `compose_2dgs`).
+8. **All 3 Next-Gen Pillars (`v1.1.0 – v1.2.0`)** — (1) Optional `HybridDirectorPipeline` (`RGB + Depth + Normals + Masks` → 1–4 step refiner via `comfyui`/`a1111`/`openai-compatible`/`custom` → crisp text re-stamp) + zero-SAM `select_regions_semantic`; (2) Qdrant 2DGS Scene Composer (`register_2dgs_image` + `compose_2dgs_scene` with shadows, OKLCH recolor, lighting); (3) Pure-Rust `.obj`/`.glb` AABB BVH PBR Mesh Raytracer + albedo texture + panoramic HDRI (`~73 ms` for `6,144` triangles at `640×640`, `0 VRAM`).
 
 ---
 
@@ -164,7 +175,7 @@ Starting with `v0.2.4`, GitHub Releases ship prebuilt `cp310-abi3` wheels (compa
 ```bash
 # Download the wheel matching your OS/arch from:
 # https://github.com/leuyim/graphaxis/releases/latest
-pip install graphaxis-1.1.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.2.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Option B — Docker / Hugging Face Spaces (One Command)

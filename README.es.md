@@ -80,8 +80,11 @@ ROTATE pedestal deg=8
 #### Cinema HDR (`diffusion_curve` + ACES + Bokeh DoF + Bloom)
 <p align="center"><img src="docs/assets/studio_cinema_hdr.png" alt="Studio Cinema HDR" width="380"></p>
 
-#### 2D Gaussian Splatting en Rust puro (`fit_image_to_2dgs` / `recolor_oklch`, sin PyTorch/CUDA)
+#### 2D Gaussian Splatting en Rust puro (`fit_image_to_2dgs` / `compose_2dgs_scene` / `recolor_oklch`)
 ![Comparativa 2D Gaussian Splatting](docs/assets/splat2d_v100.png)
+
+#### Trazador 3D de Mallas `.obj` / `.glb` con BVH PBR + HDRI en Rust puro (`v1.2.0`, `0 MB VRAM`)
+<p align="center"><img src="docs/assets/mesh3d_bvh_pbr.png" alt="Mesh3D BVH PBR Torus Knot" width="420"></p>
 
 ```python
 from graphaxis import VisualAtomStore, fit_image_to_2dgs, render_2dgs
@@ -149,7 +152,7 @@ Reproducible con `graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md` (o `--p
 ### Opción A — Ruedas precompiladas (`cp310-abi3`, 5 segundos)
 Desde `v0.2.4`, cada Release incluye wheels precompilados (compatibles con Python **3.10 – 3.14**) para **Linux `x86_64`**, **Linux `aarch64`**, **macOS `arm64`** y **Windows `x64`**:
 ```bash
-pip install graphaxis-1.1.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
+pip install graphaxis-1.2.0-cp310-abi3-*.whl "qdrant-client>=1.11" "fastapi>=0.115" "uvicorn>=0.30" "httpx>=0.27" "python-multipart>=0.0.9"
 ```
 
 ### Opción B — Docker / Hugging Face Spaces
@@ -181,9 +184,9 @@ graphaxis bench-ir --out docs/BENCHMARK_SVG_VS_GAX.md
 ## Integraciones y Seguridad (`v1.0.1`)
 
 - **9 Expert Packs integrados (`.gpack`):** `marketing_ui`, `tech_diagrams`, `illustration_landscape`, `pixel_art`, `photo_editor`, `vector_icons`, `studio_cinema`, `studio_3d`, `gi_neon_studio`.
-- **10 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms` y `refine_scene`; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
-- **Nuevos endpoints REST (`FastAPI`):** `GET /v1/atoms`, `GET /v1/atoms/{atom_id}`, `POST /v1/graph/fit_2dgs`, `POST /v1/graph/refine` y `POST /v1/graph/select_regions` con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
-- **Micro-refinador opcional y selección semántica sin SAM/GroundingDINO (`v1.1.0`):** `HybridDirectorPipeline` (`Director → Refiner opcional 1–4 pasos → Re-Stamp de texto nítido` con `comfyui`/`a1111`/`openai-compatible`/`custom` y fallback automático a matemática pura) + `select_regions_semantic` / `EditOp(query=...)` (opcional con cualquier LLM o determinista EN/ES).
+- **12 herramientas MCP (`Claude Desktop`, `Cursor`, `Smithery`):** incluye `fit_2dgs`, `search_visual_atoms`, `refine_scene`, `render_mesh3d` y `compose_2dgs`; ver [`smithery.yaml`](smithery.yaml) y [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md).
+- **Endpoints REST (`FastAPI`):** `/v1/atoms`, `/v1/graph/fit_2dgs`, `/v1/graph/compose_2dgs`, `/v1/graph/render_mesh3d`, `/v1/graph/refine` y `/v1/graph/select_regions` con headers de seguridad en todas las respuestas (incluyendo `401`/`413`).
+- **Los 3 pilares completos (`v1.1.0 – v1.2.0`):** (1) `HybridDirectorPipeline` (`Director → Refiner opcional 1–4 pasos → Re-Stamp de texto nítido`) + selección semántica sin SAM/GroundingDINO; (2) compositor de escenas 2DGS sobre Qdrant (`register_2dgs_image` + `compose_2dgs_scene` con sombras, recolor OKLCH e iluminación); (3) raytracer BVH PBR `.obj`/`.glb` + texturas albedo + HDRI en Rust puro (`~73 ms` para `6,144` triángulos a `640×640`, `0 VRAM`).
 - **Endurecimiento y OWASP Top 10:** 15 ciclos de estabilidad y limpieza + 5 ciclos OWASP Top 10 (A01–A10) verificados con **103 pruebas pytest** y **5 unit tests en Rust** (0 warnings).
 - **Open WebUI:** *Admin → Settings → Images → OpenAI* apuntando a `http://127.0.0.1:8787/v1` (modelo `graphaxis`).
 - **n8n:** nodo HTTP Request `POST http://127.0.0.1:8787/v1/images/generations` con `{"demo":"02_marketing_poster","size":"864x1080","n":1}`.

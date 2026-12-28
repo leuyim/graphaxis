@@ -5,6 +5,7 @@ pub mod gpu_backend;
 pub mod ir;
 pub mod layout;
 pub mod lighting;
+pub mod mesh3d;
 pub mod postfx;
 pub mod primitives;
 pub mod radiance;
