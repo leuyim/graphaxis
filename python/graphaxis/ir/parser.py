@@ -9,6 +9,7 @@ from typing import Any
 
 from .healer import expand_hex, strip_markdown_fences
 from .schema import (
+    Camera3D,
     CsgDef,
     LayoutDef,
     LightDef,
@@ -101,6 +102,7 @@ def parse_gax(text: str) -> SceneGraph:
     materials_map: dict[int, MaterialDef] = {}
     lights_map: dict[int, LightDef] = {}
     nodes: list[NodeDef] = []
+    camera: Camera3D | None = None
 
     for lineno, raw_line in enumerate(cleaned.splitlines(), 1):
         line = raw_line.strip()
@@ -139,8 +141,33 @@ def parse_gax(text: str) -> SceneGraph:
                     "texture": str(kv.get("texture", kv.get("tex", "none"))).strip().lower(),
                     "bump": kv.get("bump", 0.0),
                     "tex_scale": kv.get("tex_scale", 8.0),
+                    "ior": kv.get("ior", 1.5),
+                    "transmission": kv.get("transmission", kv.get("trans", 0.0)),
+                    "pattern": str(kv.get("pattern", "none")).strip().lower(),
                 }
                 materials_map[idx] = MaterialDef(**mapped)
+        elif head == "CAM":
+            kv = _parse_kv(rest)
+            cam_pos = [0.0, 1.15, 2.8]
+            cam_look = [0.0, 0.25, 0.0]
+            cam_fov = 38.0
+            if isinstance(kv.get("pos"), list) and len(kv["pos"]) >= 3:
+                cam_pos = [float(kv["pos"][0]), float(kv["pos"][1]), float(kv["pos"][2])]
+            elif isinstance(kv.get("pos"), str) and "," in kv["pos"]:
+                cam_pos = [float(c) for c in kv["pos"].split(",")[:3]]
+            elif any(k in kv for k in ("x", "y", "z")):
+                cam_pos = [_safe_float(kv.get("x", 0.0), "cam.x", lineno), _safe_float(kv.get("y", 1.15), "cam.y", lineno), _safe_float(kv.get("z", 2.8), "cam.z", lineno)]
+            if isinstance(kv.get("look_at"), list) and len(kv["look_at"]) >= 3:
+                cam_look = [float(kv["look_at"][0]), float(kv["look_at"][1]), float(kv["look_at"][2])]
+            elif isinstance(kv.get("look_at"), str) and "," in kv["look_at"]:
+                cam_look = [float(c) for c in kv["look_at"].split(",")[:3]]
+            elif any(k in kv for k in ("tx", "ty", "tz")):
+                cam_look = [_safe_float(kv.get("tx", 0.0), "cam.tx", lineno), _safe_float(kv.get("ty", 0.25), "cam.ty", lineno), _safe_float(kv.get("tz", 0.0), "cam.tz", lineno)]
+            if "fov" in kv:
+                cam_fov = _safe_float(kv["fov"], "cam.fov", lineno)
+            elif "fov_deg" in kv:
+                cam_fov = _safe_float(kv["fov_deg"], "cam.fov_deg", lineno)
+            camera = Camera3D(pos=cam_pos, look_at=cam_look, fov_deg=cam_fov)
         elif head == "L":
             for tok in rest:
                 idx, kv = _parse_indexed_kv(tok, lineno)
@@ -261,7 +288,7 @@ def parse_gax(text: str) -> SceneGraph:
     materials = [materials_map.get(i, MaterialDef()) for i in range(max(materials_map.keys(), default=-1) + 1)]
     lights = [lights_map.get(i, LightDef()) for i in range(max(lights_map.keys(), default=-1) + 1)]
 
-    return SceneGraph(meta=meta, palette=palette, materials=materials, lights=lights, nodes=nodes)
+    return SceneGraph(meta=meta, palette=palette, materials=materials, lights=lights, nodes=nodes, camera=camera)
 
 
 def load_scene(path_or_text: str | Path) -> SceneGraph:
@@ -319,7 +346,18 @@ def scene_to_gax(scene: SceneGraph) -> str:
         meta_toks.append(f"focus_z={m.focus_z:.6g}")
     if abs(m.bloom_threshold - 0.72) > 1e-6:
         meta_toks.append(f"bloom_threshold={m.bloom_threshold:.6g}")
+    if m.mode and m.mode != "2d":
+        meta_toks.append(f"mode={m.mode}")
+    if m.sky and m.sky != "studio":
+        meta_toks.append(f"sky={m.sky}")
     lines.append(" ".join(meta_toks))
+    if scene.camera is not None:
+        cp = scene.camera.pos
+        cl = scene.camera.look_at
+        lines.append(
+            f"CAM pos={cp[0]:.6g},{cp[1]:.6g},{cp[2]:.6g} "
+            f"look_at={cl[0]:.6g},{cl[1]:.6g},{cl[2]:.6g} fov={scene.camera.fov_deg:.6g}"
+        )
     if scene.palette:
         lines.append("P " + " ".join(f"{i}:{c}" for i, c in enumerate(scene.palette)))
     if scene.materials:
@@ -335,6 +373,12 @@ def scene_to_gax(scene: SceneGraph) -> str:
                 mp += f",bump={mat.bump:.6g}"
             if abs(mat.tex_scale - 8.0) > 1e-6:
                 mp += f",tex_scale={mat.tex_scale:.6g}"
+            if abs(mat.ior - 1.5) > 1e-6:
+                mp += f",ior={mat.ior:.6g}"
+            if mat.transmission != 0.0:
+                mp += f",transmission={mat.transmission:.6g}"
+            if mat.pattern and mat.pattern != "none":
+                mp += f",pattern={mat.pattern}"
             parts.append(mp)
         lines.append("M " + " ".join(parts))
     if scene.lights:

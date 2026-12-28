@@ -252,6 +252,8 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
         "bg_grad", "sdf_circle", "sdf_box", "sdf_rbox", "sdf_capsule",
         "sdf_ellipse", "sdf_star", "sdf_polygon", "bezier", "gaussian2d",
         "fbm_ridge", "noise_field", "text", "sdf_ring", "sdf_arc", "diffusion_curve",
+        "sdf3d_sphere", "sdf3d_box", "sdf3d_rbox", "sdf3d_torus",
+        "sdf3d_cylinder", "sdf3d_capsule", "sdf3d_cone", "sdf3d_plane",
     ];
 
     let mut nodes_out = Vec::with_capacity(working.nodes.len());
@@ -259,7 +261,7 @@ pub fn resolve_scene(scene: &SceneGraph, width: u32, height: u32) -> Result<Reso
         let mut node_visible = n.visible > 0.0;
         if !KNOWN_KINDS.contains(&n.kind.as_str()) {
             warnings.push(format!(
-                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text, sdf_ring, sdf_arc, diffusion_curve.",
+                "Node '{}' has unknown primitive type '{}'; skipped. Valid primitives: bg_grad, sdf_circle, sdf_box, sdf_rbox, sdf_capsule, sdf_ellipse, sdf_star, sdf_polygon, bezier, gaussian2d, fbm_ridge, noise_field, text, sdf_ring, sdf_arc, diffusion_curve, sdf3d_sphere, sdf3d_box, sdf3d_rbox, sdf3d_torus, sdf3d_cylinder, sdf3d_capsule, sdf3d_cone, sdf3d_plane.",
                 n.id, n.kind
             ));
             node_visible = false;

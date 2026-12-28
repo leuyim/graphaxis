@@ -1,0 +1,35 @@
+id: studio_3d
+version: "1.0.0"
+name: "3D SDF Raymarching & PBR Studio"
+description: "Real-time zero-diffusion 3D SDF Raymarching with Cook-Torrance GGX PBR, analytic studio IBL, IQ soft shadows, SDF AO, 1-bounce reflections, glass refraction, and exact 3D soccer ball geometry."
+license: MIT
+style_dna:
+  preset: cinematic_3d
+  palette_hints: ["#04150f", "#0a3a27", "#f8fafc", "#0b1220", "#38bdf8", "#f59e0b"]
+  ambient: 0.35
+  grain: 0.005
+  vignette: 0.16
+  bloom: 0.28
+directives:
+  - "Enable META mode=3d sky=studio|white_studio|sunset|cyber|night tonemap=aces and specify CAM pos=x,y,z look_at=x,y,z fov=38."
+  - "Use sdf3d_sphere, sdf3d_box, sdf3d_rbox, sdf3d_torus, sdf3d_cylinder, sdf3d_capsule, sdf3d_cone, sdf3d_plane with px=,py=,pz= and rot_x=/rot_y=/rot_z=."
+  - "For soccer balls, use sdf3d_sphere with M ... tex=leather,bump=0.45,pattern=soccer and fill=#f8fafc fill2=#0b1220."
+  - "Use transmission=0.88 ior=1.45 for crystal/glass refraction, and metal=0.95 rough=0.12 for chrome reflections."
+verification:
+  min_contrast_ratio: 4.5
+  min_entropy: 0.80
+  max_occluded_ratio: 0.25
+macros:
+  - name: studio_floor
+    file: macros/studio_floor.gax
+    description: "Reflective studio ground plane receiving soft shadows and AO"
+  - name: pbr_hero_sphere
+    file: macros/pbr_hero_sphere.gax
+    description: "3D PBR hero sphere centered on the studio stage"
+exemplars:
+  - id: soccer_ball_3d
+    file: exemplars/soccer_ball_3d.gax
+    tags: ["3d", "soccer", "ball", "football", "balon", "futbol", "leather", "studio", "pbr", "wow"]
+  - id: chrome_glass_sculpture
+    file: exemplars/chrome_glass_sculpture.gax
+    tags: ["3d", "chrome", "glass", "sculpture", "refraction", "reflection", "pbr", "torus", "csg"]

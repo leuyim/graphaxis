@@ -1,0 +1,1 @@
+N {{id}} z=0 type=sdf3d_sphere px={{px}} py={{py}} pz={{pz}} r={{r}} fill={{color}} mat={{mat}}

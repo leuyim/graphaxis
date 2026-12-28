@@ -43,6 +43,10 @@ pub struct SceneMeta {
     pub focus_z: f32,
     #[serde(default = "default_bloom_threshold")]
     pub bloom_threshold: f32,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default = "default_sky")]
+    pub sky: String,
 }
 
 impl Default for SceneMeta {
@@ -63,6 +67,8 @@ impl Default for SceneMeta {
             dof: 0.0,
             focus_z: default_focus_z(),
             bloom_threshold: default_bloom_threshold(),
+            mode: default_mode(),
+            sky: default_sky(),
         }
     }
 }
@@ -75,9 +81,36 @@ fn default_bg() -> String { "#0b1020".to_string() }
 fn default_tonemap() -> String { "none".to_string() }
 fn default_focus_z() -> f32 { 0.5 }
 fn default_bloom_threshold() -> f32 { 0.72 }
+fn default_mode() -> String { "2d".to_string() }
+fn default_sky() -> String { "studio".to_string() }
 fn default_texture() -> String { "none".to_string() }
 fn default_tex_scale() -> f32 { 8.0 }
+fn default_ior() -> f32 { 1.5 }
+fn default_pattern() -> String { "none".to_string() }
 fn default_blend() -> String { "normal".to_string() }
+fn default_cam_pos() -> [f32; 3] { [0.0, 1.15, 2.8] }
+fn default_cam_look() -> [f32; 3] { [0.0, 0.25, 0.0] }
+fn default_cam_fov() -> f32 { 38.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Camera3D {
+    #[serde(default = "default_cam_pos")]
+    pub pos: [f32; 3],
+    #[serde(default = "default_cam_look")]
+    pub look_at: [f32; 3],
+    #[serde(default = "default_cam_fov")]
+    pub fov_deg: f32,
+}
+
+impl Default for Camera3D {
+    fn default() -> Self {
+        Self {
+            pos: default_cam_pos(),
+            look_at: default_cam_look(),
+            fov_deg: default_cam_fov(),
+        }
+    }
+}
 fn default_one() -> f32 { 1.0 }
 fn default_roughness() -> f32 { 0.45 }
 fn default_elevation() -> f32 { 0.2 }
@@ -141,6 +174,12 @@ pub struct MaterialDef {
     pub bump: f32,
     #[serde(default = "default_tex_scale")]
     pub tex_scale: f32,
+    #[serde(default = "default_ior")]
+    pub ior: f32,
+    #[serde(default)]
+    pub transmission: f32,
+    #[serde(default = "default_pattern")]
+    pub pattern: String,
 }
 
 impl Default for MaterialDef {
@@ -155,6 +194,9 @@ impl Default for MaterialDef {
             texture: default_texture(),
             bump: 0.0,
             tex_scale: default_tex_scale(),
+            ior: default_ior(),
+            transmission: 0.0,
+            pattern: default_pattern(),
         }
     }
 }
@@ -264,6 +306,8 @@ pub struct SceneGraph {
     pub lights: Vec<LightDef>,
     #[serde(default)]
     pub nodes: Vec<NodeDef>,
+    #[serde(default)]
+    pub camera: Option<Camera3D>,
 }
 
 impl SceneGraph {
@@ -303,6 +347,17 @@ impl SceneGraph {
             check_finite("material.bevel", m.bevel)?;
             check_finite("material.bump", m.bump)?;
             check_finite("material.tex_scale", m.tex_scale)?;
+            check_finite("material.ior", m.ior)?;
+            check_finite("material.transmission", m.transmission)?;
+        }
+        if let Some(ref cam) = self.camera {
+            for v in cam.pos {
+                check_finite("camera.pos", v)?;
+            }
+            for v in cam.look_at {
+                check_finite("camera.look_at", v)?;
+            }
+            check_finite("camera.fov_deg", cam.fov_deg)?;
         }
         for l in &self.lights {
             check_finite("light.x", l.x)?;

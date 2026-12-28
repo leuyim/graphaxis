@@ -32,29 +32,43 @@ KNOWN_PRIMITIVES = {
     "fbm_ridge",
     "noise_field",
     "text",
+    "sdf3d_sphere",
+    "sdf3d_box",
+    "sdf3d_rbox",
+    "sdf3d_torus",
+    "sdf3d_cylinder",
+    "sdf3d_capsule",
+    "sdf3d_cone",
+    "sdf3d_plane",
 }
 
 VALID_BLENDS = {"normal", "multiply", "screen", "overlay", "add", "soft_light"}
 VALID_TEXTURES = {"none", "leather", "metal", "marble", "carbon", "water", "wood", "fabric"}
 VALID_TONEMAPS = {"none", "aces", "reinhard"}
+VALID_MODES = {"2d", "3d"}
+VALID_SKIES = {"studio", "white_studio", "sunset", "cyber", "night", "none"}
+VALID_PATTERNS = {"none", "soccer", "checker", "stripes", "grid"}
 
 
 def gax_syntax_reference() -> str:
     """Return a compact, canonical `.gax` IR grammar reference for LLMs and agents."""
     return (
-        "GAX IR (Cartesian [-1,1], y-up, higher z draws ON TOP — place rims/borders below foreground z):\n"
-        "Directives: META width= height= background= tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
-        "P 0:#hex ... | M 0:rough=,metal=,elev=,opacity=,bevel=,tex=none|leather|metal|marble|carbon|water|wood|fabric,bump=,tex_scale= | "
+        "GAX IR (2D Cartesian [-1,1] y-up, higher z draws ON TOP; or 3D Raymarching PBR with META mode=3d):\n"
+        "Directives: META width= height= mode=2d|3d sky=studio|white_studio|sunset|cyber|night tonemap=none|aces|reinhard exposure= dof= focus_z= bloom= | "
+        "CAM pos=x,y,z look_at=x,y,z fov=38 (3D mode) | P 0:#hex ... | "
+        "M 0:rough=,metal=,elev=,opacity=,bevel=,tex=none|leather|metal|marble|carbon|water|wood|fabric,bump=,tex_scale=,ior=,transmission=,pattern=none|soccer|checker|stripes|grid | "
         "L 0:x=,y=,z=,color=,intensity=,kind=point|directional | "
-        "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= blend=normal|multiply|screen|overlay|add|soft_light softness=\n"
-        "Primitives (16): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_ring(r,thickness), "
+        "N <id> z=<num> type=<prim> tx= ty= rot= fill= fill2= mat= blend=normal|multiply|screen|overlay|add|soft_light\n"
+        "2D Primitives (16): bg_grad(fill,fill2,angle), sdf_circle(r), sdf_ring(r,thickness), "
         "sdf_arc(r,thickness,start_deg,end_deg), sdf_box(w,h), sdf_rbox(w,h,corner), "
         "sdf_capsule(ax,ay,bx,by,r), sdf_ellipse(rx,ry), sdf_star(r,inner,points), "
         "sdf_polygon(points=[[x,y],...]), bezier(ax,ay,bx,by,cx,cy,width), "
         "diffusion_curve(ax,ay,bx,by,cx,cy,fill,fill2,blur), gaussian2d(sx,sy), fbm_ridge, noise_field, text(content,size).\n"
-        "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, "
-        "mirror_x=true, below=/above=/left_of=/right_of=/center_in=<id> gap=.\n"
-        "Refinements: prefer patch_gax (SET/MOVE/ROTATE/ADD/DEL) for small tweaks over rewriting the full scene."
+        "3D Primitives (8): sdf3d_sphere(r), sdf3d_box(sx,sy,sz), sdf3d_rbox(sx,sy,sz,corner), "
+        "sdf3d_torus(r,tube), sdf3d_cylinder(r,h,corner), sdf3d_capsule(ax,ay,az,bx,by,bz,r), "
+        "sdf3d_cone(r,h), sdf3d_plane(ny,offset) with px=,py=,pz=,rot_x=,rot_y=,rot_z=,scale=.\n"
+        "Modifiers: csg=union|smooth_union|subtract|intersect csg_target=<id> csg_k=, mirror_x=true.\n"
+        "Refinements: prefer patch_gax (SET/MOVE/ROTATE/ADD/DEL) for small tweaks."
     )
 
 
@@ -80,11 +94,31 @@ class SceneMeta(BaseModel):
     dof: float = 0.0
     focus_z: float = 0.5
     bloom_threshold: float = 0.72
+    mode: str = "2d"
+    sky: str = "studio"
 
     @field_validator("ambient", "grain", "vignette", "bloom", "exposure", "dof", "focus_z", "bloom_threshold")
     @classmethod
     def _finite_meta(cls, v: float, info) -> float:
         return _check_finite(v, f"meta.{info.field_name}")
+
+
+class Camera3D(BaseModel):
+    pos: list[float] = Field(default_factory=lambda: [0.0, 1.15, 2.8])
+    look_at: list[float] = Field(default_factory=lambda: [0.0, 0.25, 0.0])
+    fov_deg: float = 38.0
+
+    @field_validator("fov_deg")
+    @classmethod
+    def _finite_fov(cls, v: float) -> float:
+        return _check_finite(v, "camera.fov_deg")
+
+    @field_validator("pos", "look_at")
+    @classmethod
+    def _check_vec3(cls, v: list[float], info) -> list[float]:
+        if len(v) != 3:
+            raise ValueError(f"camera.{info.field_name} must have exactly 3 floats.")
+        return [_check_finite(float(c), f"camera.{info.field_name}") for c in v]
 
 
 class Transform2D(BaseModel):
@@ -119,8 +153,11 @@ class MaterialDef(BaseModel):
     texture: str = "none"
     bump: float = 0.0
     tex_scale: float = 8.0
+    ior: float = 1.5
+    transmission: float = 0.0
+    pattern: str = "none"
 
-    @field_validator("roughness", "metallic", "elevation", "emissive", "opacity", "bevel", "bump", "tex_scale")
+    @field_validator("roughness", "metallic", "elevation", "emissive", "opacity", "bevel", "bump", "tex_scale", "ior", "transmission")
     @classmethod
     def _finite_mat(cls, v: float, info) -> float:
         return _check_finite(v, f"material.{info.field_name}")
@@ -206,6 +243,7 @@ class SceneGraph(BaseModel):
     materials: list[MaterialDef] = Field(default_factory=list)
     lights: list[LightDef] = Field(default_factory=list)
     nodes: list[NodeDef] = Field(default_factory=list)
+    camera: Optional[Camera3D] = None
 
     @model_validator(mode="after")
     def _validate_dag_and_bounds(self) -> "SceneGraph":

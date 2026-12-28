@@ -1,0 +1,10 @@
+META title="Chrome & Glass 3D Sculpture" width=768 height=768 style=cinematic_3d seed=21 ambient=0.34 grain=0.004 vignette=0.16 bloom=0.32 tonemap=aces exposure=1.10 mode=3d sky=cyber background=#050812
+CAM pos=0.0,1.05,2.95 look_at=0.0,0.48,0.0 fov=38
+P 0:#0b1626 1:#e2e8f0 2:#38bdf8 3:#f59e0b 4:#eaf6ff
+M 0:rough=0.22,metal=0.18,elev=0.1,emissive=0,opacity=1,bevel=0.02,pattern=grid 1:rough=0.10,metal=0.96,elev=0.2,emissive=0,opacity=1,bevel=0.02,tex=metal,bump=0.12,tex_scale=8 2:rough=0.06,metal=0.05,elev=0.2,emissive=0,opacity=1,bevel=0.02,ior=1.48,transmission=0.88 3:rough=0.18,metal=0.1,elev=0.2,emissive=1.2,opacity=1,bevel=0.02
+L 0:x=-2.5,y=3.2,z=2.4,color=4,intensity=1.6,radius=6,kind=directional 1:x=2.6,y=1.4,z=1.2,color=2,intensity=1.1,radius=5,kind=point
+N floor z=0 type=sdf3d_plane ny=1 offset=0.0 fill=0 fill2=#1e293b mat=0
+N chrome_orb z=0 type=sdf3d_sphere px=-0.42 py=0.46 pz=0.0 r=0.44 fill=1 mat=1
+N glass_torus z=0 type=sdf3d_torus px=0.34 py=0.46 pz=0.12 rot_x=70 rot_y=-25 r=0.36 tube=0.11 fill=2 mat=2
+N gold_core z=0 type=sdf3d_sphere px=0.34 py=0.46 pz=0.12 r=0.16 fill=3 mat=3
+N title z=1 type=text ty=-0.80 fill=4 content="RAYMARCH PBR" size=0.066 bold=true

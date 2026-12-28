@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .ir.healer import heal_scene
 from .ir.parser import load_scene, parse_gax
@@ -20,7 +20,7 @@ from .img2graph import (
     image_to_graph,
     segment_image,
 )
-from .edit import EditOp, EditResult, HybridImageEditor, inpaint_harmonic_patch
+from .edit import EditOp, EditResult, HybridImageEditor, edit_ops_reference, inpaint_harmonic_patch
 from .understand import (
     DualVerifier,
     RefinementSession,
@@ -68,6 +68,7 @@ __all__ = [
     "HybridImageEditor",
     "EditOp",
     "EditResult",
+    "edit_ops_reference",
     "inpaint_harmonic_patch",
     "analyze_render",
     "analyze_image",

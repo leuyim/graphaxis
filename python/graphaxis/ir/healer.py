@@ -7,11 +7,20 @@ import math
 import re
 from typing import Any
 
-from .schema import KNOWN_PRIMITIVES, VALID_BLENDS, VALID_TEXTURES, VALID_TONEMAPS, SceneGraph
+from .schema import (
+    KNOWN_PRIMITIVES,
+    VALID_BLENDS,
+    VALID_MODES,
+    VALID_PATTERNS,
+    VALID_SKIES,
+    VALID_TEXTURES,
+    VALID_TONEMAPS,
+    SceneGraph,
+)
 
 _FENCE_SEARCH_RE = re.compile(r"```(?:gax|json|yaml|text)?\s*\r?\n(.*?)\r?\n\s*```", re.DOTALL | re.IGNORECASE)
 _HEX3_RE = re.compile(r"^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$")
-_GAX_HEADS = {"META", "P", "M", "L", "N"}
+_GAX_HEADS = {"META", "CAM", "P", "M", "L", "N"}
 
 PRIMITIVE_ALIASES: dict[str, str] = {
     "circle": "sdf_circle",
@@ -59,6 +68,16 @@ PRIMITIVE_ALIASES: dict[str, str] = {
     "ridge": "fbm_ridge",
     "noise": "noise_field",
     "label": "text",
+    "sphere": "sdf3d_sphere",
+    "sphere3d": "sdf3d_sphere",
+    "cube": "sdf3d_box",
+    "box3d": "sdf3d_box",
+    "rbox3d": "sdf3d_rbox",
+    "torus": "sdf3d_torus",
+    "cylinder": "sdf3d_cylinder",
+    "cone": "sdf3d_cone",
+    "plane": "sdf3d_plane",
+    "floor": "sdf3d_plane",
 }
 
 PARAM_ALIASES: dict[str, str] = {
@@ -145,20 +164,38 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
                 meta["tonemap"] = "none"
             else:
                 meta["tonemap"] = tm
+        if "mode" in meta:
+            md = str(meta["mode"]).strip().lower()
+            meta["mode"] = md if md in VALID_MODES else "2d"
+        if "sky" in meta:
+            sk = str(meta["sky"]).strip().lower()
+            meta["sky"] = sk if sk in VALID_SKIES else "studio"
 
     materials = data.get("materials", [])
     if isinstance(materials, list):
         for mi, m in enumerate(materials):
-            if isinstance(m, dict) and "texture" in m:
-                tx = str(m["texture"]).strip().lower()
-                if tx not in VALID_TEXTURES:
-                    warnings.append(f"Unknown material[{mi}].texture '{tx}'; reset to 'none'.")
-                    m["texture"] = "none"
-                else:
-                    m["texture"] = tx
+            if isinstance(m, dict):
+                if "texture" in m:
+                    tx = str(m["texture"]).strip().lower()
+                    if tx not in VALID_TEXTURES:
+                        warnings.append(f"Unknown material[{mi}].texture '{tx}'; reset to 'none'.")
+                        m["texture"] = "none"
+                    else:
+                        m["texture"] = tx
+                if "pattern" in m:
+                    pt = str(m["pattern"]).strip().lower()
+                    if pt not in VALID_PATTERNS:
+                        warnings.append(f"Unknown material[{mi}].pattern '{pt}'; reset to 'none'.")
+                        m["pattern"] = "none"
+                    else:
+                        m["pattern"] = pt
 
     nodes = data.get("nodes", [])
     if isinstance(nodes, list):
+        if any(isinstance(n, dict) and str(n.get("type", "")).startswith("sdf3d_") for n in nodes):
+            if isinstance(meta, dict) and meta.get("mode", "2d") != "3d":
+                meta["mode"] = "3d"
+        has_3d = isinstance(meta, dict) and str(meta.get("mode", "2d")).lower() == "3d"
         max_abs_pos = 0.0
         for n in nodes:
             if not isinstance(n, dict):
@@ -273,7 +310,7 @@ def _normalize_scene_dict(data: dict[str, Any], warnings: list[str]) -> dict[str
         w = float(meta.get("width", 1024) or 1024)
         h = float(meta.get("height", 1024) or 1024)
         aspect = w / max(h, 1.0)
-        if max_abs_pos > 20.0:
+        if max_abs_pos > 20.0 and not has_3d:
             for n in nodes:
                 tr = n.get("transform", {})
                 if isinstance(tr, dict):

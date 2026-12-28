@@ -1,0 +1,8 @@
+META title="3D Soccer Ball Studio" width=768 height=768 style=cinematic_3d seed=11 ambient=0.38 grain=0.004 vignette=0.14 bloom=0.26 tonemap=aces exposure=1.08 mode=3d sky=studio background=#04120c
+CAM pos=0.22,0.72,2.45 look_at=0.0,0.44,0.0 fov=36
+P 0:#f5f7fa 1:#0e1420 2:#144d31 3:#eaf6ff 4:#38bdf8
+M 0:rough=0.34,metal=0.04,elev=0.2,emissive=0,opacity=1,bevel=0.02,tex=leather,bump=0.45,tex_scale=11,pattern=soccer 1:rough=0.48,metal=0.06,elev=0.1,emissive=0,opacity=1,bevel=0.02,tex=fabric,bump=0.22,tex_scale=6,pattern=checker
+L 0:x=-2.2,y=3.4,z=2.6,color=3,intensity=1.65,radius=6,kind=directional 1:x=2.4,y=1.1,z=1.5,color=4,intensity=0.85,radius=5,kind=point
+N pitch z=0 type=sdf3d_plane ny=1 offset=0.0 fill=2 fill2=#0d3a24 mat=1
+N ball z=0 type=sdf3d_sphere px=0.0 py=0.52 pz=0.0 rot_x=12 rot_y=26 r=0.52 fill=0 fill2=1 mat=0
+N title z=1 type=text ty=-0.80 fill=3 content="GRAPHAXIS 3D" size=0.068 bold=true

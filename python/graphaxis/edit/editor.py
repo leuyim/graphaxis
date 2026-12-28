@@ -19,7 +19,51 @@ from .inpaint import inpaint_harmonic_patch
 
 
 ALLOWED_EDIT_OPS = frozenset({"recolor", "relight", "bokeh", "replace_bg", "inpaint", "warp", "overlay"})
-_EDIT_FLOAT_FIELDS = ("strength", "exposure", "warmth", "contrast", "blur_radius", "dx", "dy", "scale", "rot_deg", "feather_px")
+_OP_ALIASES: dict[str, str] = {
+    "tint": "recolor",
+    "color_shift": "recolor",
+    "hue_shift": "recolor",
+}
+_EDIT_FLOAT_FIELDS = (
+    "strength",
+    "exposure",
+    "warmth",
+    "contrast",
+    "blur_radius",
+    "dx",
+    "dy",
+    "scale",
+    "rot_deg",
+    "feather_px",
+    "tolerance",
+)
+
+
+def edit_ops_reference() -> str:
+    """Return a compact, canonical EditOp JSON schema for LLMs and agents."""
+    return (
+        "EditOp JSON (use exact key 'color', NOT 'to'):\n"
+        "- recolor: {op:'recolor', regions:[0,1] or ['R0','R1'], position?, color:'#hex', "
+        "source_color?:'#hex', tolerance?:0.32, strength?:1.0, feather_px?:2.5} "
+        "(tip: pass source_color + tolerance to avoid bleeding onto unrelated colors like white panels!)\n"
+        "- relight: {op:'relight', regions?, exposure?:0.0, warmth?:0.0, contrast?:1.0, strength?:1.0}\n"
+        "- bokeh: {op:'bokeh', regions:[fg_ids], blur_radius?:10.0}\n"
+        "- replace_bg: {op:'replace_bg', regions:[fg_ids], bg_color?:'#hex', bg_scene?:'.gax'}\n"
+        "- inpaint: {op:'inpaint', regions:[hole_ids]}\n"
+        "- warp: {op:'warp', regions:[id], dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
+        "- overlay: {op:'overlay', overlay_scene:'.gax'}"
+    )
+
+
+def _parse_region_id(raw: Any) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid region id: {raw!r}")
+    if isinstance(raw, int):
+        return raw
+    s = str(raw).strip()
+    if s and (s[0] == "r" or s[0] == "R"):
+        s = s[1:]
+    return int(s)
 
 
 @dataclass
@@ -28,6 +72,8 @@ class EditOp:
     regions: Optional[list[int]] = None
     position: Optional[str] = None
     color: Optional[str] = None
+    source_color: Optional[str] = None
+    tolerance: float = 0.0
     strength: float = 1.0
     exposure: float = 0.0
     warmth: float = 0.0
@@ -49,17 +95,45 @@ class EditOp:
         if not isinstance(data, dict):
             raise ValueError(f"EditOp must be a dict, got {type(data).__name__}.")
         op_name = str(data.get("op", "")).strip().lower()
+        op_name = _OP_ALIASES.get(op_name, op_name)
         if op_name not in ALLOWED_EDIT_OPS:
-            raise ValueError(f"Unsupported EditOp '{op_name}'. Allowed: {sorted(ALLOWED_EDIT_OPS)}")
+            raise ValueError(
+                f"Unsupported EditOp '{op_name}'. Allowed: {sorted(ALLOWED_EDIT_OPS)}. "
+                f"Aliases: {sorted(_OP_ALIASES.keys())}."
+            )
 
         kwargs: dict[str, Any] = {"op": op_name}
-        if "regions" in data and data["regions"] is not None:
-            if not isinstance(data["regions"], list):
-                raise ValueError("'regions' must be a list of integers.")
-            kwargs["regions"] = [int(r) for r in data["regions"]]
-        for sfield in ("position", "color", "bg_color"):
-            if data.get(sfield) is not None:
-                kwargs[sfield] = str(data[sfield])
+        raw_regions = data.get("regions")
+        if raw_regions is None and data.get("region") is not None:
+            raw_regions = [data["region"]]
+        if raw_regions is not None:
+            if not isinstance(raw_regions, list):
+                raise ValueError("'regions' must be a list of integers or 'R0'..'RN' ids.")
+            kwargs["regions"] = [_parse_region_id(r) for r in raw_regions]
+
+        color_val = data.get("color")
+        for alias in ("to", "target_color", "new_color", "hex"):
+            if color_val is None and data.get(alias) is not None:
+                color_val = data[alias]
+        if color_val is not None:
+            kwargs["color"] = str(color_val)
+
+        src_val = data.get("source_color")
+        for alias in ("from", "from_color", "match_color"):
+            if src_val is None and data.get(alias) is not None:
+                src_val = data[alias]
+        if src_val is not None:
+            kwargs["source_color"] = str(src_val)
+
+        bg_val = data.get("bg_color")
+        for alias in ("target_bg", "background_color"):
+            if bg_val is None and data.get(alias) is not None:
+                bg_val = data[alias]
+        if bg_val is not None:
+            kwargs["bg_color"] = str(bg_val)
+
+        if data.get("position") is not None:
+            kwargs["position"] = str(data["position"])
         if "auto_inpaint" in data and data["auto_inpaint"] is not None:
             kwargs["auto_inpaint"] = bool(data["auto_inpaint"])
         for ffield in _EDIT_FLOAT_FIELDS:
@@ -134,15 +208,39 @@ class HybridImageEditor:
         for op in ops:
             kind = op.op.lower()
             if kind == "recolor":
-                mask_b = self._resolve_mask(op)
+                if not op.color:
+                    warnings.append("recolor: missing 'color' parameter; defaulted to #38bdf8.")
+                if op.source_color:
+                    mask_b = (
+                        self._resolve_mask(op)
+                        if (op.regions is not None or op.position is not None)
+                        else np.ones((h, w), dtype=bool)
+                    )
+                else:
+                    mask_b = self._resolve_mask(op)
                 if not np.any(mask_b):
                     warnings.append(f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}).")
                     continue
                 target_rgba = parse_color_rgba(op.color or "#38bdf8", [], (0.22, 0.74, 0.97, 1.0))
                 target_ok = rgb_to_oklch_array(target_rgba[:3][None, None, :])[0, 0]
                 ok = rgb_to_oklch_array(cur[..., :3])
-                # Preserve pixel L (real shading/folds/texture), transfer C and H toward target
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                if op.source_color:
+                    src_rgba = parse_color_rgba(op.source_color, [], (0.3, 0.6, 0.3, 1.0))
+                    src_rgb = src_rgba[:3][None, None, :]
+                    pix_rgb = cur[..., :3].astype(np.float32) / 255.0
+                    dist_rgb = np.linalg.norm(pix_rgb - src_rgb, axis=-1) / math.sqrt(3.0)
+                    tol = float(op.tolerance) if float(op.tolerance) > 0.0 else 0.30
+                    tol = max(0.02, min(1.0, tol))
+                    # Smooth falloff inside tolerance; strictly 0 outside so white/black panels stay untouched
+                    color_gate = np.clip((tol - dist_rgb) / max(tol * 0.45, 0.02), 0.0, 1.0)
+                    alpha_m = alpha_m * color_gate
+                    if not np.any(alpha_m > 1e-3):
+                        warnings.append(
+                            f"recolor skipped: no pixels matched source_color={op.source_color} within tolerance={tol:.2f}."
+                        )
+                        continue
+                # Preserve pixel L (real shading/folds/texture), transfer C and H toward target
                 new_ok = ok.copy()
                 new_ok[..., 1] = ok[..., 1] * (1.0 - alpha_m) + (target_ok[1] * 0.85 + ok[..., 1] * 0.15) * alpha_m
                 # Shortest angular interpolation for hue

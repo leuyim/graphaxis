@@ -7,6 +7,7 @@ pub mod layout;
 pub mod lighting;
 pub mod postfx;
 pub mod primitives;
+pub mod raymarch3d;
 
 pub use gpu_backend::{probe_gpu_devices, GpuAdapterInfo};
 pub use ir::SceneGraph;
@@ -38,6 +39,9 @@ pub fn render_scene_auto(
     gpu_index: Option<usize>,
     threads: Option<usize>,
 ) -> Result<RenderOutput, String> {
+    if raymarch3d::should_use_raymarch3d(scene) {
+        return raymarch3d::render_3d(scene, width, height);
+    }
     let resolved = layout::resolve_scene(scene, width, height)?;
     let mut warnings = resolved.warnings;
 
