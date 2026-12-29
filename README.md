@@ -78,10 +78,10 @@ ROTATE pedestal deg=8
 #### Rendered 4-Channel Output (Zero Extra Cost: RGB + Depth + Normals + Masks)
 ![SDF Sculpture 4-Channel Output](docs/assets/sdf_sculpture_channels.png)
 
-### Non-Destructive Hybrid Editing (Zero SAM / Zero GroundingDINO · `v1.4.4` Layer Blueprint)
+### Non-Destructive Hybrid Editing (Zero SAM / Zero GroundingDINO · `v1.5.0` Multi-Object & Point Masking)
 ![Before and After Non-Destructive OKLCH Edit](docs/assets/edit_before_after.png)
 
-> **New in `v1.4.4` — Structured Zero-SAM Layer Blueprint & Zero-Bleed Elliptical Recolor:** `analyze_image()` (`understand`) now emits a full JSON scene blueprint (`layers.foreground` / `layers.background`, `color_sublayers`, `dimensions_px`, `bbox_px`, `bbox_norm`, `bbox` Cartesian, `ellipse_norm`, `component_count`, `llm_scene_brief`, and copy-ready `edit_targets`), paired with **`roi_ellipse` / `roi_circle` / `roi_shape="ellipse"`**, ES/EN plural-aware semantic queries, and **chromatic-safe OKLCH dark-neutral recoloring** (separates black leather panels from dark green grass shadows with 0% bleed and 0 MB VRAM).
+> **New in `v1.5.0` — Interactive Point/Polygon Masking & Multi-Instance `objects[]` (0 MB VRAM):** `analyze_image()` (`understand`) now detects separated multi-instance **`objects[]`** with simplified Moore-neighbor + RDP **`polygon_norm`** contours, per-object `color_sublayers`, and `edit_targets`, while `segment_by_points()` (`POST /v1/graph/segment_point` & MCP `understand_image(points=...)`) and `EditOp` **`point_prompt` / `negative_points` / `roi_polygon`** deliver SAM-style edge-aware OKLab Dijkstra masking without PyTorch or GPU memory.
 
 ### Live Node-by-Node Streaming Timelapse
 <p align="center"><img src="docs/assets/timelapse.gif" alt="GraphAxis Timelapse" width="320"></p>

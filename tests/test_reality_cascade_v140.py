@@ -29,7 +29,7 @@ from graphaxis.server.app import create_app
 
 
 def test_version_and_builtin_arcos_queretaro():
-    assert graphaxis.__version__ == "1.4.4"
+    assert graphaxis.__version__ == "1.5.0"
     reg = RealityModuleRegistry()
     mods = reg.list_modules()
     ids = {m.module_id for m in mods}

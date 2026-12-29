@@ -148,6 +148,15 @@ class UnderstandRequest(BaseModel):
     device: Optional[str] = Field(default=None, max_length=32)
 
 
+class PointSegmentRequest(BaseModel):
+    image_b64: str = Field(max_length=_MAX_B64_IMAGE_CHARS)
+    points: list[list[float]] = Field(min_length=1, max_length=32)
+    negative_points: Optional[list[list[float]]] = Field(default=None, max_length=32)
+    roi_box: Optional[list[float]] = Field(default=None, max_length=4)
+    threshold: float = Field(default=0.28, ge=0.05, le=1.0)
+    include_mask_png: bool = False
+
+
 class Compose2DGSRequest(BaseModel):
     placements: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
     backdrop_gax: Optional[str] = Field(default=None, max_length=524_288)
@@ -459,6 +468,34 @@ def create_app(
             raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Understand error: {sanitize_error_message(exc)}") from exc
+
+    @app.post("/v1/graph/segment_point")
+    def v1_graph_segment_point(req: PointSegmentRequest):
+        if len(req.image_b64) > _MAX_B64_IMAGE_CHARS:
+            raise HTTPException(status_code=413, detail="Image payload exceeds 20 MiB limit.")
+        try:
+            raw = base64.b64decode(req.image_b64, validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid base64 image payload.") from exc
+        arr = _safe_open_image(raw)
+        try:
+            from ..img2graph import segment_by_points
+
+            pm = segment_by_points(
+                arr,
+                req.points,
+                negative_points=req.negative_points,
+                roi_box=req.roi_box,
+                threshold=req.threshold,
+            )
+            payload = pm.to_dict()
+            if req.include_mask_png:
+                payload["mask_png_b64"] = _png_b64((pm.mask.astype(np.uint8) * 255), "L")
+            return payload
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=sanitize_error_message(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Segment point error: {sanitize_error_message(exc)}") from exc
 
     @app.post("/v1/graph/img2graph")
     async def v1_graph_img2graph(

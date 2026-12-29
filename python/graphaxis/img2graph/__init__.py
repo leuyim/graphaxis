@@ -7,6 +7,7 @@ from .metrics import (
     rgb_to_lab_array,
     rgb_to_oklch_array,
 )
+from .point_mask import PointMaskResult, extract_contour_polygon, rasterize_polygon_mask, segment_by_points
 from .segmenter import RegionInfo, SegmentationResult, segment_image, select_regions_by_query
 
 __all__ = [
@@ -20,6 +21,10 @@ __all__ = [
     "SegmentationResult",
     "segment_image",
     "select_regions_by_query",
+    "PointMaskResult",
+    "segment_by_points",
+    "extract_contour_polygon",
+    "rasterize_polygon_mask",
     "DecomposeResult",
     "image_to_graph",
 ]

@@ -78,13 +78,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
     {
         "name": "understand_image",
-        "description": "Deterministically analyze spatial topology, symmetry, contrast, and regions of a `.gax` scene or image.",
+        "description": "Deterministically analyze spatial topology, multi-instance objects[], layers, contour polygons, symmetry, contrast, and optional SAM-style point_prompt mask.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "gax": {"type": "string"},
                 "image_b64": {"type": "string"},
                 "n_regions": {"type": "integer", "default": 12},
+                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "negative_points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "threshold": {"type": "number", "default": 0.28},
             },
         },
     },
@@ -399,10 +402,22 @@ class GraphAxisMCPServer:
                 audit = analyze_render(res)
                 out = {"summary": summarize_for_llm(audit), "audit": audit.model_dump()}
             elif args.get("image_b64"):
+                img_arr = _decode_img(args["image_b64"])
                 out = analyze_image(
-                    _decode_img(args["image_b64"]),
+                    img_arr,
                     n_regions=_safe_int_param(args.get("n_regions"), "n_regions", 12, 2, 64),
                 )
+                if args.get("points"):
+                    from ..img2graph import segment_by_points
+
+                    thr = float(args.get("threshold", 0.28))
+                    pm = segment_by_points(
+                        img_arr,
+                        args["points"],
+                        negative_points=args.get("negative_points"),
+                        threshold=thr,
+                    )
+                    out["point_mask"] = pm.to_dict()
             else:
                 raise InvalidParamsError("Tool 'understand_image' requires 'gax' or 'image_b64'.")
             return {"content": [{"type": "text", "text": json.dumps(out, indent=2)}], "isError": False}

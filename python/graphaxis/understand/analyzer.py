@@ -6,10 +6,11 @@ import math
 from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from ..img2graph.metrics import rgb_to_oklch_array
-from ..img2graph.segmenter import SegmentationResult, segment_image
+from ..img2graph.point_mask import extract_contour_polygon
+from ..img2graph.segmenter import SegmentationResult, classify_oklch_color, segment_image
 from .contracts import AuditReport, SpatialRelation
 
 if TYPE_CHECKING:
@@ -452,14 +453,90 @@ def _extract_color_sublayers(
     return [item[1] for item in raw_items[:max_sublayers]]
 
 
+def _label_components(
+    mask_bool: np.ndarray,
+    *,
+    work_dim: int = 128,
+    min_area_ratio: float = 0.006,
+    max_objects: int = 8,
+) -> list[np.ndarray]:
+    """Split a binary foreground mask into distinct connected object instances (pure NumPy + PIL)."""
+    h, w = mask_bool.shape
+    if h == 0 or w == 0 or not np.any(mask_bool):
+        return []
+    scale = min(1.0, work_dim / float(max(h, w)))
+    wh = max(16, int(round(h * scale)))
+    ww = max(16, int(round(w * scale)))
+    small_pil = Image.fromarray(mask_bool.astype(np.uint8) * 255, mode="L").resize((ww, wh), Image.Resampling.NEAREST)
+    # 1-step morphological closing bridges thin internal panel seams without merging separated objects
+    closed_pil = small_pil.filter(ImageFilter.MaxFilter(size=3)).filter(ImageFilter.MinFilter(size=3))
+    grid = (np.asarray(closed_pil, dtype=np.uint8) > 127).tolist()
+    visited = [[False] * ww for _ in range(wh)]
+    min_cells = max(4, int(round(min_area_ratio * wh * ww)))
+    comps: list[tuple[int, float, list[tuple[int, int]]]] = []
+    for y0 in range(wh):
+        row = grid[y0]
+        vrow = visited[y0]
+        for x0 in range(ww):
+            if not row[x0] or vrow[x0]:
+                continue
+            vrow[x0] = True
+            stack = [(y0, x0)]
+            cells: list[tuple[int, int]] = []
+            sum_x = 0.0
+            while stack:
+                cy, cx = stack.pop()
+                cells.append((cy, cx))
+                sum_x += cx
+                if cy > 0 and grid[cy - 1][cx] and not visited[cy - 1][cx]:
+                    visited[cy - 1][cx] = True
+                    stack.append((cy - 1, cx))
+                if cy + 1 < wh and grid[cy + 1][cx] and not visited[cy + 1][cx]:
+                    visited[cy + 1][cx] = True
+                    stack.append((cy + 1, cx))
+                if cx > 0 and grid[cy][cx - 1] and not visited[cy][cx - 1]:
+                    visited[cy][cx - 1] = True
+                    stack.append((cy, cx - 1))
+                if cx + 1 < ww and grid[cy][cx + 1] and not visited[cy][cx + 1]:
+                    visited[cy][cx + 1] = True
+                    stack.append((cy, cx + 1))
+            if len(cells) >= min_cells:
+                comps.append((len(cells), sum_x / max(len(cells), 1), cells))
+    # Sort largest first, break ties left-to-right
+    comps.sort(key=lambda item: (-item[0], item[1]))
+    out: list[np.ndarray] = []
+    for _, _, cells in comps[:max_objects]:
+        cm_small = np.zeros((wh, ww), dtype=np.uint8)
+        for cy, cx in cells:
+            cm_small[cy, cx] = 255
+        cm_full = np.asarray(
+            Image.fromarray(cm_small, mode="L").resize((w, h), Image.Resampling.NEAREST),
+            dtype=np.uint8,
+        ) > 127
+        obj_m = cm_full & mask_bool
+        if not np.any(obj_m):
+            obj_m = cm_full
+        out.append(obj_m)
+    return out
+
+
+def _spatial_zone(cx_n: float, cy_n: float) -> str:
+    v = "top" if cy_n < 0.36 else ("bottom" if cy_n > 0.64 else "mid")
+    hz = "left" if cx_n < 0.36 else ("right" if cx_n > 0.64 else "center")
+    if v == "mid" and hz == "center":
+        return "center"
+    return f"{v}-{hz}"
+
+
 def _build_scene_brief(
     w: int,
     h: int,
     fg_layer: dict[str, Any],
     bg_layer: dict[str, Any],
     edit_targets: dict[str, dict[str, Any]],
+    objects: Optional[list[dict[str, Any]]] = None,
 ) -> str:
-    """Compact structured text brief giving any LLM exact geometry, layers, colors & edit handles."""
+    """Compact structured text brief giving any LLM exact geometry, objects, layers, colors & edit handles."""
     lines = [f"Image {w}x{h} px (coordinates normalized 0..1 top-down; px exact):"]
     if fg_layer.get("bbox_px"):
         ell = fg_layer.get("ellipse_norm")
@@ -473,6 +550,12 @@ def _build_scene_brief(
                 f"  * {sl['id']}: {sl['area_ratio']:.1%}, ~{sl['component_count']} parts, hex={sl['hex']}, "
                 f"L={sl['l_range'][0]:.2f}..{sl['l_range'][1]:.2f}, bbox_norm={sl['bbox_norm']}"
             )
+    if objects:
+        obj_summaries = [
+            f"{o['id']}({o['spatial_zone']}, {o['shape_hint']}, {o['dimensions_px'][0]}x{o['dimensions_px'][1]}px, {o['color_name']})"
+            for o in objects[:6]
+        ]
+        lines.append(f"- OBJECTS ({len(objects)}): " + ", ".join(obj_summaries))
     if bg_layer.get("color_sublayers"):
         bg_parts = ", ".join(
             f"{sl['id']}({sl['area_ratio']:.1%}, {sl['hex']})" for sl in bg_layer["color_sublayers"][:4]
@@ -631,12 +714,129 @@ def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
     for sl in bg_layer["color_sublayers"]:
         edit_targets[sl["id"]] = dict(sl["recommended_edit_op"])
 
+    # Multi-instance foreground object detection (zero SAM / zero GroundingDINO)
+    objects_list: list[dict[str, Any]] = []
+    if np.any(fg_raw_mask):
+        raw_comps = _label_components(fg_raw_mask, work_dim=128, min_area_ratio=0.006, max_objects=8)
+        for oi, raw_om in enumerate(raw_comps):
+            ys_o, xs_o = np.where(raw_om)
+            ox1, ox2 = int(xs_o.min()), int(xs_o.max())
+            oy1, oy2 = int(ys_o.min()), int(ys_o.max())
+            ow_px = ox2 - ox1 + 1
+            oh_px = oy2 - oy1 + 1
+            ocx_px = (ox1 + ox2) * 0.5
+            ocy_px = (oy1 + oy2) * 0.5
+            orx_px = max((ox2 - ox1) * 0.5, 1.0)
+            ory_px = max((oy2 - oy1) * 0.5, 1.0)
+            o_raw_area = float(np.sum(raw_om))
+            o_fill = o_raw_area / max(math.pi * orx_px * ory_px, 1.0)
+            o_rect_fill = o_raw_area / max(float(ow_px * oh_px), 1.0)
+            o_wh = ow_px / max(float(oh_px), 1.0)
+            if 0.78 <= o_wh <= 1.28 and o_fill >= 0.52:
+                o_shape = "circular"
+            elif o_fill >= 0.52:
+                o_shape = "elliptical"
+            elif o_rect_fill >= 0.78:
+                o_shape = "rectangular"
+            else:
+                o_shape = "irregular"
+
+            o_box_norm = [
+                round(ox1 / w_denom, 4),
+                round(oy1 / h_denom, 4),
+                round(ox2 / w_denom, 4),
+                round(oy2 / h_denom, 4),
+            ]
+            o_eff = raw_om
+            o_ell_norm: Optional[list[float]] = None
+            if o_shape in ("circular", "elliptical"):
+                o_ell_norm = [
+                    round(ocx_px / w_denom, 4),
+                    round(ocy_px / h_denom, 4),
+                    round((orx_px * 1.035) / w_denom, 4),
+                    round((ory_px * 1.035) / h_denom, 4),
+                ]
+                yy_o, xx_o = np.ogrid[:h, :w]
+                in_o = ((xx_o - ocx_px) / max(orx_px * 1.035, 1.0)) ** 2 + ((yy_o - ocy_px) / max(ory_px * 1.035, 1.0)) ** 2 <= 1.0
+                if bg_is_green:
+                    o_eff = raw_om | (in_o & (~green_px))
+                else:
+                    dark_int = (oklch[..., 0] <= 0.45) & (oklch[..., 1] <= 0.085)
+                    o_eff = raw_om | (in_o & dark_int)
+
+            ys_oe, xs_oe = np.where(o_eff)
+            ex1_o, ex2_o = int(xs_oe.min()), int(xs_oe.max())
+            ey1_o, ey2_o = int(ys_oe.min()), int(ys_oe.max())
+            o_bb_cart, _, _ = _bbox_cartesian(o_eff, w, h)
+            o_cx_n = round(float(xs_oe.mean()) / w_denom, 4)
+            o_cy_n = round(float(ys_oe.mean()) / h_denom, 4)
+            o_poly = extract_contour_polygon(o_eff)
+            med_rgb_o = np.median(arr_rgb[o_eff], axis=0)
+            mr_o, mg_o, mb_o = int(round(med_rgb_o[0])), int(round(med_rgb_o[1])), int(round(med_rgb_o[2]))
+            ok_o = oklch[o_eff]
+            o_cname = classify_oklch_color(
+                float(np.median(ok_o[:, 0])),
+                float(np.median(ok_o[:, 1])),
+                float(np.median(ok_o[:, 2])),
+            )
+            o_id = f"obj_{oi}"
+            o_sublayers = _extract_color_sublayers(
+                arr_rgb, oklch, o_eff, o_id, seg, o_ell_norm, o_box_norm
+            )
+            if o_shape in ("circular", "elliptical") and o_ell_norm is not None:
+                o_rec_op: dict[str, Any] = {"op": "recolor", "roi_ellipse": o_ell_norm, "color": "<TARGET_HEX>"}
+            elif o_poly:
+                o_rec_op = {"op": "recolor", "roi_polygon": o_poly, "color": "<TARGET_HEX>"}
+            else:
+                o_rec_op = {"op": "recolor", "roi_box": o_box_norm, "color": "<TARGET_HEX>"}
+
+            objects_list.append(
+                {
+                    "id": o_id,
+                    "shape_hint": o_shape,
+                    "spatial_zone": _spatial_zone(o_cx_n, o_cy_n),
+                    "color_name": o_cname,
+                    "mean_hex": f"#{mr_o:02x}{mg_o:02x}{mb_o:02x}",
+                    "area_ratio": round(float(np.sum(o_eff)) / total_px, 4),
+                    "bbox_px": [ex1_o, ey1_o, ex2_o, ey2_o],
+                    "bbox_norm": [
+                        round(ex1_o / w_denom, 4),
+                        round(ey1_o / h_denom, 4),
+                        round(ex2_o / w_denom, 4),
+                        round(ey2_o / h_denom, 4),
+                    ],
+                    "bbox_cartesian": o_bb_cart,
+                    "dimensions_px": [ex2_o - ex1_o + 1, ey2_o - ey1_o + 1],
+                    "centroid_px": [int(round(float(xs_oe.mean()))), int(round(float(ys_oe.mean())))],
+                    "centroid_norm": [o_cx_n, o_cy_n],
+                    "ellipse_norm": o_ell_norm,
+                    "polygon_norm": o_poly,
+                    "color_sublayers": o_sublayers,
+                    "recommended_edit_op": o_rec_op,
+                }
+            )
+        if len(objects_list) > 1:
+            for obj in objects_list:
+                edit_targets[obj["id"]] = dict(obj["recommended_edit_op"])
+                for osl in obj["color_sublayers"]:
+                    sub_op = dict(osl["recommended_edit_op"])
+                    # Ensure per-object sublayers always clip strictly to THAT object's ROI
+                    if obj["shape_hint"] in ("circular", "elliptical") and obj["ellipse_norm"] is not None:
+                        sub_op["roi_ellipse"] = obj["ellipse_norm"]
+                    elif obj["polygon_norm"]:
+                        sub_op["roi_polygon"] = obj["polygon_norm"]
+                    else:
+                        sub_op["roi_box"] = obj["bbox_norm"]
+                    edit_targets[osl["id"]] = sub_op
+    if objects_list:
+        fg_layer["polygon_norm"] = objects_list[0]["polygon_norm"] if len(objects_list) == 1 else extract_contour_polygon(fg_effective_mask)
+
     items = [
         (f"R{r.region_id}", r.bbox_cartesian, r.centroid_cartesian, 0.5 if r.region_id in fg_id_set else 0.1)
         for r in seg.regions
     ]
     rels = _compute_relations(items)
-    llm_scene_brief = _build_scene_brief(w, h, fg_layer, bg_layer, edit_targets)
+    llm_scene_brief = _build_scene_brief(w, h, fg_layer, bg_layer, edit_targets, objects=objects_list)
 
     return {
         "width": w,
@@ -644,6 +844,7 @@ def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
         "aspect_ratio": round(aspect, 4),
         "segment_ms": seg.segment_ms,
         "region_count": len(seg.regions),
+        "object_count": len(objects_list),
         "symmetry_x_score": _symmetry_x_score(arr),
         "dominant_colors_hex": _dominant_colors(arr, k=5),
         "mean_brightness": round(float(np.mean(arr_rgb) / 255.0), 3),
@@ -652,6 +853,7 @@ def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
             "foreground": fg_layer,
             "background": bg_layer,
         },
+        "objects": objects_list,
         "edit_targets": edit_targets,
         "regions": [
             {

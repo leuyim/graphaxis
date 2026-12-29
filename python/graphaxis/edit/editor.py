@@ -13,6 +13,7 @@ from PIL import Image, ImageFilter
 from ..engine.numpy_backend import parse_color_rgba
 from ..engine.router import GraphAxisEngine
 from ..img2graph.metrics import compute_psnr, oklch_to_rgb_array, rgb_to_oklch_array
+from ..img2graph.point_mask import rasterize_polygon_mask, segment_by_points
 from ..img2graph.segmenter import SegmentationResult, segment_image, select_regions_by_query
 from ..ir.schema import SceneGraph
 from .inpaint import inpaint_harmonic_patch
@@ -75,6 +76,19 @@ _KNOWN_EDIT_KEYS = frozenset({
     "roi_shape",
     "ellipse",
     "circle",
+    "roi_polygon",
+    "polygon",
+    "roi_poly",
+    "contour",
+    "point_prompt",
+    "points",
+    "point",
+    "positive_points",
+    "click",
+    "negative_points",
+    "neg_points",
+    "exclude_points",
+    "point_threshold",
     "auto_inpaint",
     "overlay_scene",
     "bg_scene",
@@ -88,18 +102,54 @@ _KNOWN_EDIT_KEYS = frozenset({
 def edit_ops_reference() -> str:
     """Return a compact, canonical EditOp JSON schema for LLMs and agents."""
     return (
-        "EditOp JSON (use exact key 'color', NOT 'to'; call 'understand' first for exact edit_targets/roi_ellipse):\n"
-        "- recolor: {op:'recolor', query?:'recuadros negros del balon', regions:[0,1] or ['R0','R1'], position?, "
-        "roi_ellipse?:[cx,cy,rx,ry], roi_box?:[x1,y1,x2,y2], roi_shape?:'ellipse'|'rect', "
-        "color:'#hex', source_color?:'#hex', tolerance?:0.30, strength?:1.0, feather_px?:2.5}\n"
-        "- relight: {op:'relight', query?, regions?, roi_ellipse?, roi_box?:[x1,y1,x2,y2], exposure?:0.0, warmth?:0.0, contrast?:1.0, "
+        "EditOp JSON (use exact key 'color', NOT 'to'; call 'understand' first for objects[]/edit_targets/roi_ellipse/polygon_norm):\n"
+        "- recolor: {op:'recolor', query?, regions:[0,1], point_prompt?:[[x,y]], negative_points?:[[x,y]], "
+        "roi_polygon?:[[x,y],...], roi_ellipse?:[cx,cy,rx,ry], roi_box?:[x1,y1,x2,y2], roi_shape?:'ellipse'|'rect', "
+        "color:'#hex', source_color?:'#hex', tolerance?:0.30, point_threshold?:0.28, strength?:1.0, feather_px?:2.5}\n"
+        "- relight: {op:'relight', query?, regions?, point_prompt?, roi_polygon?, roi_ellipse?, roi_box?, exposure?:0.0, warmth?:0.0, contrast?:1.0, "
         "hue_shift?:0.0, saturation?:1.0, color?:'#hex', strength?:1.0}\n"
-        "- bokeh: {op:'bokeh', query?, regions:[fg_ids], roi_ellipse?, roi_box?, blur_radius?:10.0}\n"
-        "- replace_bg: {op:'replace_bg', query?, regions:[fg_ids] OR (source_color:'#hex', tolerance?:0.30), roi_ellipse?, roi_box?, bg_color?:'#hex', bg_scene?:'.gax'}\n"
-        "- inpaint: {op:'inpaint', query?, regions:[hole_ids], roi_ellipse?, roi_box?}\n"
-        "- warp: {op:'warp', query?, regions:[id], roi_ellipse?, roi_box?, dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
+        "- bokeh: {op:'bokeh', query?, regions:[fg_ids], point_prompt?, roi_polygon?, roi_ellipse?, roi_box?, blur_radius?:10.0}\n"
+        "- replace_bg: {op:'replace_bg', query?, regions:[fg_ids] OR point_prompt? OR (source_color:'#hex', tolerance?:0.30), roi_polygon?, roi_ellipse?, roi_box?, bg_color?:'#hex', bg_scene?:'.gax'}\n"
+        "- inpaint: {op:'inpaint', query?, regions:[hole_ids], point_prompt?, roi_polygon?, roi_ellipse?, roi_box?}\n"
+        "- warp: {op:'warp', query?, regions:[id], point_prompt?, roi_polygon?, roi_ellipse?, roi_box?, dx?:0, dy?:0, scale?:1, rot_deg?:0}\n"
         "- overlay: {op:'overlay', overlay_scene:'.gax'}"
     )
+
+
+def _parse_polygon(raw: Any) -> list[list[float]]:
+    if not isinstance(raw, (list, tuple)) or len(raw) < 3 or len(raw) > 256:
+        raise ValueError("roi_polygon must contain between 3 and 256 [x, y] vertices.")
+    out: list[list[float]] = []
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            raise ValueError(f"Invalid polygon vertex: {item!r}")
+        fx, fy = float(item[0]), float(item[1])
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError(f"Non-finite polygon vertex: {item!r}")
+        out.append([fx, fy])
+    return out
+
+
+def _parse_points(raw: Any) -> list[list[float]]:
+    if not isinstance(raw, (list, tuple)) or not raw:
+        raise ValueError("points must be a non-empty list of [x, y] coordinates.")
+    # Allow single point [x, y] shortcut
+    if len(raw) == 2 and isinstance(raw[0], (int, float)) and isinstance(raw[1], (int, float)):
+        raw = [raw]
+    if len(raw) > 32:
+        raise ValueError("At most 32 points are allowed.")
+    out: list[list[float]] = []
+    for item in raw:
+        if isinstance(item, dict) and "x" in item and "y" in item:
+            fx, fy = float(item["x"]), float(item["y"])
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            fx, fy = float(item[0]), float(item[1])
+        else:
+            raise ValueError(f"Invalid point coordinate: {item!r}")
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            raise ValueError(f"Non-finite point coordinate: {item!r}")
+        out.append([fx, fy])
+    return out
 
 
 def _parse_roi_ellipse(raw: Any, *, is_circle: bool = False) -> list[float]:
@@ -146,19 +196,25 @@ def _effective_roi_mask(
     roi_shape: Optional[str],
     w: int,
     h: int,
+    roi_polygon: Optional[list[list[float]]] = None,
 ) -> Optional[np.ndarray]:
+    mask: Optional[np.ndarray] = None
     if roi_ellipse is not None:
-        return _roi_ellipse_mask(roi_ellipse, w, h)
-    if roi_box is not None:
+        mask = _roi_ellipse_mask(roi_ellipse, w, h)
+    elif roi_box is not None:
         if (roi_shape or "").strip().lower() in ("ellipse", "circle", "oval", "round"):
             x1, y1, x2, y2 = roi_box
             cx = (x1 + x2) * 0.5
             cy = (y1 + y2) * 0.5
             rx = max(abs(x2 - x1) * 0.5, 1e-4)
             ry = max(abs(y2 - y1) * 0.5, 1e-4)
-            return _roi_ellipse_mask([cx, cy, rx, ry], w, h)
-        return _roi_mask(roi_box, w, h)
-    return None
+            mask = _roi_ellipse_mask([cx, cy, rx, ry], w, h)
+        else:
+            mask = _roi_mask(roi_box, w, h)
+    if roi_polygon is not None:
+        poly_m = rasterize_polygon_mask(roi_polygon, w, h)
+        mask = poly_m if mask is None else (mask & poly_m)
+    return mask
 
 
 def _parse_roi_box(raw: Any) -> list[float]:
@@ -242,7 +298,11 @@ class EditOp:
     bg_color: Optional[str] = None
     roi_box: Optional[list[float]] = None
     roi_ellipse: Optional[list[float]] = None
+    roi_polygon: Optional[list[list[float]]] = None
     roi_shape: Optional[str] = None
+    point_prompt: Optional[list[list[float]]] = None
+    negative_points: Optional[list[list[float]]] = None
+    point_threshold: float = 0.28
     unknown_keys: list[str] = field(default_factory=list)
 
     @classmethod
@@ -328,6 +388,23 @@ class EditOp:
                 break
         if data.get("roi_shape") is not None:
             kwargs["roi_shape"] = str(data["roi_shape"]).strip().lower()
+        for poly_alias in ("roi_polygon", "polygon", "roi_poly", "contour"):
+            if data.get(poly_alias) is not None:
+                kwargs["roi_polygon"] = _parse_polygon(data[poly_alias])
+                break
+        for pt_alias in ("point_prompt", "points", "point", "positive_points", "click"):
+            if data.get(pt_alias) is not None:
+                kwargs["point_prompt"] = _parse_points(data[pt_alias])
+                break
+        for neg_alias in ("negative_points", "neg_points", "exclude_points"):
+            if data.get(neg_alias) is not None:
+                kwargs["negative_points"] = _parse_points(data[neg_alias])
+                break
+        if data.get("point_threshold") is not None:
+            pt_thr = float(data["point_threshold"])
+            if not math.isfinite(pt_thr):
+                raise ValueError(f"Non-finite float for point_threshold: {pt_thr}")
+            kwargs["point_threshold"] = max(0.05, min(1.0, pt_thr))
         unknown = sorted(str(k) for k in data.keys() if k not in _KNOWN_EDIT_KEYS)
         if unknown:
             kwargs["unknown_keys"] = unknown
@@ -370,8 +447,22 @@ class HybridImageEditor:
         self.original = arr
         self.seg = segmentation or segment_image(arr, n_regions=n_regions)
 
-    def _resolve_mask(self, op: EditOp) -> np.ndarray:
-        roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, self.seg.width, self.seg.height)
+    def _resolve_mask(self, op: EditOp, cur_rgba: Optional[np.ndarray] = None) -> np.ndarray:
+        roi_m = _effective_roi_mask(
+            op.roi_box, op.roi_ellipse, op.roi_shape, self.seg.width, self.seg.height, roi_polygon=op.roi_polygon
+        )
+        if op.point_prompt:
+            pm = segment_by_points(
+                cur_rgba if cur_rgba is not None else self.original,
+                op.point_prompt,
+                negative_points=op.negative_points,
+                roi_box=op.roi_box,
+                threshold=op.point_threshold,
+            )
+            m_pt = pm.mask
+            if roi_m is not None:
+                m_pt = m_pt & roi_m
+            return m_pt
         if op.regions is None and op.position is None:
             if roi_m is not None:
                 return roi_m
@@ -432,23 +523,25 @@ class HybridImageEditor:
             if kind == "recolor":
                 if not op.color:
                     warnings.append("recolor: missing 'color' parameter; defaulted to #38bdf8.")
-                roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h)
+                roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h, roi_polygon=op.roi_polygon)
                 if op.source_color:
-                    if op.regions is not None or op.position is not None or roi_m is not None:
-                        mask_b = self._resolve_mask(op)
+                    if op.regions is not None or op.position is not None or roi_m is not None or op.point_prompt:
+                        mask_b = self._resolve_mask(op, cur_rgba=cur)
                     else:
                         mask_b = np.ones((h, w), dtype=bool)
                 else:
-                    mask_b = self._resolve_mask(op)
+                    mask_b = self._resolve_mask(op, cur_rgba=cur)
                 if not np.any(mask_b):
                     warnings.append(
-                        f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}, roi_box={op.roi_box}, roi_ellipse={op.roi_ellipse})."
+                        f"recolor skipped: empty region mask (regions={op.regions}, pos={op.position}, roi_box={op.roi_box}, roi_ellipse={op.roi_ellipse}, point_prompt={bool(op.point_prompt)})."
                     )
                     continue
                 target_rgba = parse_color_rgba(op.color or "#38bdf8", [], (0.22, 0.74, 0.97, 1.0))
                 target_ok = rgb_to_oklch_array(target_rgba[:3][None, None, :])[0, 0]
                 ok = rgb_to_oklch_array(cur[..., :3])
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                if op.point_prompt:
+                    alpha_m = np.where(mask_b, alpha_m, 0.0)
                 if roi_m is not None:
                     # Strictly confine feathered edge inside ROI so outside pixels stay 100% bit-identical
                     alpha_m = np.where(roi_m, alpha_m, 0.0)
@@ -583,9 +676,11 @@ class HybridImageEditor:
                     and op.color is None
                 ):
                     warnings.append("relight: no non-neutral lighting/hue/color parameters provided.")
-                roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h)
-                mask_b = self._resolve_mask(op) if (op.regions is not None or op.position is not None or roi_m is not None) else np.ones((h, w), dtype=bool)
+                roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h, roi_polygon=op.roi_polygon)
+                mask_b = self._resolve_mask(op, cur_rgba=cur) if (op.regions is not None or op.position is not None or roi_m is not None or op.point_prompt) else np.ones((h, w), dtype=bool)
                 alpha_m = _feather_mask(mask_b, op.feather_px) * float(np.clip(op.strength, 0.0, 1.0))
+                if op.point_prompt:
+                    alpha_m = np.where(mask_b, alpha_m, 0.0)
                 if roi_m is not None:
                     alpha_m = np.where(roi_m, alpha_m, 0.0)
                 rgb_f = cur[..., :3].astype(np.float32) / 255.0
@@ -612,7 +707,7 @@ class HybridImageEditor:
                 total_edited |= alpha_m > 1e-3
 
             elif kind == "bokeh":
-                fg_mask = self._resolve_mask(op)
+                fg_mask = self._resolve_mask(op, cur_rgba=cur)
                 if not np.any(fg_mask):
                     warnings.append("bokeh: no foreground mask resolved; blurring entire frame slightly.")
                 bg_mask = ~fg_mask
@@ -627,8 +722,8 @@ class HybridImageEditor:
                 total_edited |= (bg_w[..., 0] > 1e-3)
 
             elif kind == "replace_bg":
-                if op.regions is not None or op.position is not None:
-                    fg_mask = self._resolve_mask(op)
+                if op.regions is not None or op.position is not None or op.point_prompt or op.roi_polygon is not None:
+                    fg_mask = self._resolve_mask(op, cur_rgba=cur)
                 elif op.source_color:
                     src_rgba = parse_color_rgba(op.source_color, [], (0.3, 0.6, 0.3, 1.0))
                     src_rgb = src_rgba[:3][None, None, :]
@@ -637,7 +732,7 @@ class HybridImageEditor:
                     tol = float(op.tolerance) if float(op.tolerance) > 0.0 else 0.30
                     tol = max(0.02, min(1.0, tol))
                     fg_mask = dist_rgb > tol
-                    roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h)
+                    roi_m = _effective_roi_mask(op.roi_box, op.roi_ellipse, op.roi_shape, w, h, roi_polygon=op.roi_polygon)
                     if roi_m is not None:
                         fg_mask = fg_mask | (~roi_m)
                 else:
@@ -656,7 +751,7 @@ class HybridImageEditor:
                 total_edited |= (fg_w[..., 0] < 0.999)
 
             elif kind == "inpaint":
-                mask_b = self._resolve_mask(op)
+                mask_b = self._resolve_mask(op, cur_rgba=cur)
                 if not np.any(mask_b):
                     warnings.append("inpaint skipped: empty region mask.")
                     continue
@@ -664,7 +759,7 @@ class HybridImageEditor:
                 total_edited |= mask_b
 
             elif kind == "warp":
-                mask_b = self._resolve_mask(op)
+                mask_b = self._resolve_mask(op, cur_rgba=cur)
                 if not np.any(mask_b):
                     warnings.append("warp skipped: empty region mask.")
                     continue

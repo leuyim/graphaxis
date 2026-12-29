@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.4.4"
+__version__ = "1.5.0"
 
 from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene
@@ -13,12 +13,16 @@ from .engine.router import GraphAxisEngine, RenderResult
 from .engine.svg_import import SvgImportResult, import_svg_file, svg_to_graph, svg_to_macro_gax
 from .img2graph import (
     DecomposeResult,
+    PointMaskResult,
     RegionInfo,
     SegmentationResult,
     compute_mean_delta_e,
     compute_psnr,
     compute_ssim,
+    extract_contour_polygon,
     image_to_graph,
+    rasterize_polygon_mask,
+    segment_by_points,
     segment_image,
 )
 from .edit import EditOp, EditResult, HybridImageEditor, edit_ops_reference, inpaint_harmonic_patch
@@ -110,6 +114,10 @@ __all__ = [
     "segment_image",
     "SegmentationResult",
     "RegionInfo",
+    "PointMaskResult",
+    "segment_by_points",
+    "extract_contour_polygon",
+    "rasterize_polygon_mask",
     "compute_ssim",
     "compute_psnr",
     "compute_mean_delta_e",

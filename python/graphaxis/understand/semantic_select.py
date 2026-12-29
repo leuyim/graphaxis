@@ -167,11 +167,35 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
         return None
 
 
-def _compute_fg_geometry(seg: Optional[SegmentationResult]) -> tuple[Optional[list[float]], Optional[list[float]]]:
+def _compute_fg_geometry(
+    seg: Optional[SegmentationResult],
+    *,
+    side_filter: Optional[set[str]] = None,
+) -> tuple[Optional[list[float]], Optional[list[float]]]:
     """Compute normalized foreground bbox [x1,y1,x2,y2] and ellipse [cx,cy,rx,ry] from non-border regions."""
     if seg is None or not seg.regions:
         return None, None
-    fg_ids = [r.region_id for r in seg.regions if not r.touches_border]
+    fg_regs = [r for r in seg.regions if not r.touches_border]
+    if side_filter and fg_regs:
+        filtered = fg_regs
+        if "left" in side_filter:
+            sub = [r for r in filtered if r.centroid_norm and r.centroid_norm[0] < 0.50]
+            if sub:
+                filtered = sub
+        elif "right" in side_filter:
+            sub = [r for r in filtered if r.centroid_norm and r.centroid_norm[0] >= 0.50]
+            if sub:
+                filtered = sub
+        if "top" in side_filter:
+            sub = [r for r in filtered if r.centroid_norm and r.centroid_norm[1] < 0.50]
+            if sub:
+                filtered = sub
+        elif "bottom" in side_filter:
+            sub = [r for r in filtered if r.centroid_norm and r.centroid_norm[1] >= 0.50]
+            if sub:
+                filtered = sub
+        fg_regs = filtered
+    fg_ids = [r.region_id for r in fg_regs]
     if not fg_ids:
         return None, None
     fg_mask = seg.mask_for(fg_ids)
@@ -218,7 +242,8 @@ def _select_deterministic(
     matched_colors = [cname for cname, words in _COLOR_WORDS.items() if tokens & set(words)]
     matched_spatial = [sname for sname, words in _SPATIAL_WORDS.items() if tokens & set(words)]
 
-    fg_box, fg_ell = _compute_fg_geometry(seg) if "foreground" in matched_spatial else (None, None)
+    side_filter = {s for s in matched_spatial if s in ("left", "right", "top", "bottom")}
+    fg_box, fg_ell = _compute_fg_geometry(seg, side_filter=side_filter or None) if "foreground" in matched_spatial else (None, None)
     candidates = list(catalog)
     notes: list[str] = []
 
