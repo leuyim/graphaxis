@@ -1,0 +1,23 @@
+# Dedicated stdio MCP Server Dockerfile for GraphAxis (Glama / Docker MCP compatible)
+# Uses the prebuilt PyPI wheel for fast, reproducible builds without Rust compilation.
+
+FROM python:3.12-slim
+
+LABEL org.opencontainers.image.title="GraphAxis MCP Server" \
+      org.opencontainers.image.description="Zero-diffusion Cartesian graphics engine MCP server for LLMs by Dim Works" \
+      org.opencontainers.image.url="https://www.dimworks.org" \
+      org.opencontainers.image.source="https://github.com/leuyim/graphaxis" \
+      org.opencontainers.image.licenses="MIT"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    GRAPHAXIS_DEVICE=cpu
+
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin graphaxis \
+    && pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir "graphaxis>=1.8.0" "httpx>=0.27"
+
+USER graphaxis
+WORKDIR /home/graphaxis
+
+CMD ["graphaxis", "mcp", "--device", "cpu", "--memory-path", ":memory:"]

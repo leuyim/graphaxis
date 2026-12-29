@@ -46,6 +46,9 @@ def test_mcp_protocol_and_all_tools() -> None:
         "compose_2dgs",
         "render_reality_module",
     } == names
+    assert srv.handle_request({"jsonrpc": "2.0", "id": 31, "method": "resources/list"})["result"] == {"resources": []}
+    assert srv.handle_request({"jsonrpc": "2.0", "id": 32, "method": "resources/templates/list"})["result"] == {"resourceTemplates": []}
+    assert srv.handle_request({"jsonrpc": "2.0", "id": 33, "method": "prompts/list"})["result"] == {"prompts": []}
 
     r_ren = srv.handle_request(
         {
