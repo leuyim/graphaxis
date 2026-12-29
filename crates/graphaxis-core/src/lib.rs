@@ -1,6 +1,7 @@
 pub mod color;
 pub mod coords;
 pub mod cpu_backend;
+pub mod embed;
 pub mod gpu_backend;
 pub mod ir;
 pub mod layout;

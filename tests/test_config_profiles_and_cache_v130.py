@@ -25,7 +25,7 @@ from graphaxis.server.app import create_app
 
 
 def test_version_and_presets_and_env(monkeypatch):
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
     uf = GraphAxisConfig.from_preset("ultra_fast")
     bal = GraphAxisConfig.from_preset("balanced")
     mx = GraphAxisConfig.from_preset("studio_max")
@@ -156,7 +156,7 @@ def test_fastapi_config_and_quality_param():
         cfg_resp = client.get("/v1/config", headers=hdr)
         assert cfg_resp.status_code == 200
         body = cfg_resp.json()
-        assert body["version"] == "1.7.0"
+        assert body["version"] == "1.8.0"
         assert "ultra_fast" in body["presets"]
         assert "balanced" in body["presets"]
         assert "studio_max" in body["presets"]

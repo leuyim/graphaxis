@@ -9,7 +9,7 @@ from graphaxis import _native, segment_by_points
 
 
 def test_v170_version() -> None:
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
 
 
 def test_v170_guided_filter_native() -> None:

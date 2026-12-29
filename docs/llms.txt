@@ -2,10 +2,11 @@
 
 > Cartesian, graph-indexed, zero-diffusion graphics and non-destructive photo-editing engine for LLMs built in Rust (`wgpu` Vulkan / Rayon CPU) and Python (`0 MB VRAM`).
 
-GraphAxis v1.7.0 gives any LLM (Ollama, llama.cpp, Claude Desktop, OpenAI-compatible clients, n8n, or MCP agents) deterministic drawing, 3D PBR SDF raymarching, structured spatial understanding, and sub-pixel non-destructive photo editing without heavy diffusion models, SAM, or GroundingDINO.
+GraphAxis v1.8.0 gives any LLM (Ollama, llama.cpp, Claude Desktop, OpenAI-compatible clients, n8n, or MCP agents) deterministic drawing, 3D PBR SDF raymarching, pure-Rust mathematical embeddings (`21.77 µs/query`, `696k docs/s`, 1-bit `BQ+POPCNT` `32×` compression, `0 MB VRAM`), structured spatial understanding, and sub-pixel non-destructive photo editing without heavy diffusion models, SAM, or GroundingDINO.
 
 ## Key Capabilities
 - **Deterministic Vector & 3D Graphics (`0 MB VRAM`):** Cartesian `[-1, 1]` Intermediate Representation (`.gax`) compiled to RGB, Depth, Normals, and Masks simultaneously via Vulkan (`wgpu`) or CPU SIMD (`Rayon`).
+- **Pure-Rust Mathematical Embeddings & Vector Search (`v1.8.0`):** `crates/graphaxis-core/src/embed.rs` provides Unicode diacritic folding, ~260+ bilingual EN/ES visual concepts, 2-hash Count-Sketch + Matryoshka (`64d`/`256d`), 3D-aware structural descriptors (`32d`/`64d`), 1-bit Binary Quantization (`32×` compression), exact Rayon f32 cosine (`3.51 ms` / `recall@5=1.00` on `5,000×256`), opt-in `BQ+POPCNT` prefilter (`1.20 ms`), IDF+RRF `VisualAtomStore` (`0.29 ms/query`), and optional SSRF-guarded `RemoteEmbedder`.
 - **Zero-SAM / Zero-GroundingDINO Non-Destructive Editing (`v1.7.0`):** Pure-Rust O(N) 3-channel RGB Color Guided Filter (He et al.), full-resolution minimax geodesic-barrier Dijkstra (`point_prompt`), morphological opening, 2-sided stitching-trench glare completion, and Shafer dichromatic clearcoat OKLCH recoloring with `untouched_preserved_ratio=1.0` (`PSNR=100 dB`).
 - **3D PBR SDF Raymarching & BVH Meshes:** Procedural daylight sky/grass, pillowed geometry, distance-gated DoF, Radiance Cascades GI, and `.glb`/`.obj` BVH rendering.
 - **Reality Cascade (Paths A -> D):** Escalates deterministically from pure vector/SDF (Path A), 3D raymarch/BVH (Path B), Qdrant 2DGS Visual Atoms (Path C), to optional lightweight micro-refiners guided by exact Depth + Normals + Masks (Path D).
@@ -26,7 +27,7 @@ GraphAxis v1.7.0 gives any LLM (Ollama, llama.cpp, Claude Desktop, OpenAI-compat
 
 ## Links
 - [GitHub Repository](https://github.com/leuyim/graphaxis): Source code (MIT License)
-- [Latest Release (v1.7.0)](https://github.com/leuyim/graphaxis/releases/latest): Prebuilt multi-platform wheels and release notes
+- [Latest Release (v1.8.0)](https://github.com/leuyim/graphaxis/releases/latest): Prebuilt multi-platform wheels and release notes
 - [Project Landing Page](https://leuyim.github.io/graphaxis/): Interactive gallery, benchmarks, and FAQ
 - [Developer Hub (`@leuyim` / Dim Works)](https://leuyim.github.io/): All flagship open-source repositories
 - [Full Hub LLM Context](https://leuyim.github.io/llms-full.txt): Consolidated specs for GraphAxis, iFmup, cockpit-media-browser, and Dim-Works-Kernel

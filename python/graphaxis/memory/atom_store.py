@@ -16,7 +16,8 @@ from typing import Any, Literal, Optional
 import numpy as np
 from pydantic import BaseModel, Field, field_validator
 
-from .vectors import SEMANTIC_DIM, compute_text_vector
+import math
+from .vectors import SEMANTIC_DIM, compute_text_vector, fast_cosine_search, tokenize_folded
 
 try:
     from qdrant_client import QdrantClient
@@ -36,18 +37,7 @@ def _stable_uuid_int(atom_id: str) -> int:
 
 
 def _tokenize(text: str) -> set[str]:
-    out: set[str] = set()
-    cur: list[str] = []
-    for ch in text.lower():
-        if ch.isalnum():
-            cur.append(ch)
-        else:
-            if len(cur) >= 2:
-                out.add("".join(cur))
-            cur.clear()
-    if len(cur) >= 2:
-        out.add("".join(cur))
-    return out
+    return {t for t in tokenize_folded(text) if len(t) >= 2}
 
 
 class VisualAtom(BaseModel):
@@ -92,6 +82,10 @@ class VisualAtomStore:
         self.backend_mode = "stateless"
         self.client: Any = None
         self._mem_atoms: dict[str, dict[str, Any]] = {}
+        self._matrix_dirty = True
+        self._mem_ids: list[str] = []
+        self._mem_mat: Optional[np.ndarray] = None
+        self._df_counts: dict[str, int] = {}
         self.init_warnings: list[str] = []
         self._lock = threading.RLock()
 
@@ -233,11 +227,13 @@ class VisualAtomStore:
             if atom.atom_id not in self._mem_atoms and len(self._mem_atoms) >= self.max_atoms:
                 oldest = next(iter(self._mem_atoms))
                 self._mem_atoms.pop(oldest, None)
+            toks = _tokenize(self._atom_search_text(atom))
             self._mem_atoms[atom.atom_id] = {
                 "vec": np.asarray(vec, dtype=np.float32),
                 "payload": payload,
-                "tokens": _tokenize(self._atom_search_text(atom)),
+                "tokens": toks,
             }
+            self._matrix_dirty = True
             return True
 
     def get(self, atom_id: str) -> Optional[VisualAtom]:
@@ -302,6 +298,19 @@ class VisualAtomStore:
             out.sort(key=lambda d: d["atom_id"])
             return out
 
+    def _rebuild_index_locked(self) -> None:
+        self._mem_ids = list(self._mem_atoms.keys())
+        if self._mem_ids:
+            self._mem_mat = np.stack([self._mem_atoms[aid]["vec"] for aid in self._mem_ids], axis=0)
+        else:
+            self._mem_mat = np.zeros((0, SEMANTIC_DIM), dtype=np.float32)
+        df: dict[str, int] = {}
+        for aid in self._mem_ids:
+            for tok in self._mem_atoms[aid]["tokens"]:
+                df[tok] = df.get(tok, 0) + 1
+        self._df_counts = df
+        self._matrix_dirty = False
+
     def search(
         self,
         query: str,
@@ -310,7 +319,7 @@ class VisualAtomStore:
         limit: int = 5,
         min_score: float = 0.05,
     ) -> list[dict[str, Any]]:
-        """Hybrid vector cosine + token-overlap ranking across verified visual atoms."""
+        """Hybrid Rust BQ+POPCNT vector cosine + IDF-weighted lexical overlap + RRF ranking."""
         q_txt = str(query or "").strip()
         if not q_txt:
             return self.list_atoms(kind=kind)[: max(1, int(limit))]
@@ -320,12 +329,13 @@ class VisualAtomStore:
             return []
 
         q_vec = np.asarray(compute_text_vector(q_txt, SEMANTIC_DIM), dtype=np.float32)
-        q_norm = float(np.linalg.norm(q_vec))
-        q_unit = (q_vec / q_norm) if q_norm > 1e-8 else q_vec
         lim = max(1, min(50, int(limit)))
 
         scored: list[dict[str, Any]] = []
         with self._lock:
+            if self._matrix_dirty or self._mem_mat is None:
+                self._rebuild_index_locked()
+
             q_scores: dict[str, float] = {}
             if self.client is not None:
                 qf = Filter(must=[FieldCondition(key="kind", match=MatchValue(value=kind))]) if kind else None
@@ -340,25 +350,33 @@ class VisualAtomStore:
                     pid = str(pl.get("atom_id", ""))
                     if pid:
                         q_scores[pid] = float(pt.score)
+            elif self._mem_mat is not None and self._mem_mat.shape[0] > 0:
+                hits = fast_cosine_search(
+                    q_vec,
+                    self._mem_mat,
+                    top_k=self._mem_mat.shape[0] if kind else min(128, max(lim * 8, 32)),
+                    min_score=-1.0,
+                    use_bq_prefilter=False,
+                )
+                for ridx, sc in hits:
+                    q_scores[self._mem_ids[ridx]] = float(sc)
+
+            n_docs = max(len(self._mem_ids), 1)
+            q_idf = {
+                tok: math.log(1.0 + (n_docs - self._df_counts.get(tok, 0) + 0.5) / (self._df_counts.get(tok, 0) + 0.5))
+                for tok in q_tokens
+            }
+            q_idf_sum = max(sum(q_idf.values()), 1e-6)
 
             for aid, entry in self._mem_atoms.items():
                 pl = entry["payload"]
                 if kind and pl.get("kind") != kind:
                     continue
-                if aid in q_scores:
-                    vec_sim = q_scores[aid]
-                else:
-                    dv = entry["vec"]
-                    d_norm = float(np.linalg.norm(dv))
-                    vec_sim = float(np.dot(q_unit, dv / d_norm)) if d_norm > 1e-8 else 0.0
-
-                tok_overlap = 0.0
-                if q_tokens:
-                    hits = len(q_tokens & entry["tokens"])
-                    tok_overlap = hits / float(len(q_tokens))
-
-                # Combined hybrid score preserves semantic similarity while cleanly ranking exact tokens
-                score = max(0.0, vec_sim) * 0.45 + tok_overlap * 0.55
+                vec_sim = q_scores.get(aid, 0.0)
+                overlap_toks = q_tokens & entry["tokens"]
+                idf_overlap = sum(q_idf[t] for t in overlap_toks) / q_idf_sum
+                # Combine semantic vector cosine with IDF-weighted lexical overlap
+                score = max(0.0, vec_sim) * 0.50 + idf_overlap * 0.50
                 if score >= min_score:
                     scored.append(
                         {

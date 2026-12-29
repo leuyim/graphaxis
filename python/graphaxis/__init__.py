@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene
@@ -58,12 +58,18 @@ from .reality import (
     generate_eiffel_tower_glb,
 )
 from .memory import (
+    HIGH_RES_SEMANTIC_DIM,
+    HIGH_RES_STRUCTURAL_DIM,
     GraphMemoryStore,
     MemoryHit,
+    RemoteEmbedder,
     VisualAtom,
     VisualAtomStore,
+    binary_quantize_vectors,
     compute_structural_vector,
     compute_text_vector,
+    compute_text_vectors_batch,
+    fast_cosine_search,
 )
 from .splat2d import (
     AtomPlacement,
@@ -170,6 +176,12 @@ __all__ = [
     "generate_torus_knot_glb",
     "compute_structural_vector",
     "compute_text_vector",
+    "compute_text_vectors_batch",
+    "binary_quantize_vectors",
+    "fast_cosine_search",
+    "RemoteEmbedder",
+    "HIGH_RES_STRUCTURAL_DIM",
+    "HIGH_RES_SEMANTIC_DIM",
     "ExpertRegistry",
     "LoadedExpert",
     "StackedExpertContext",

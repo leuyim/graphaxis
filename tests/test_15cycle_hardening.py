@@ -29,7 +29,7 @@ from graphaxis.server.app import create_app
 
 
 def test_ir_parser_dos_index_bounds_and_roundtrip() -> None:
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
     # Huge palette/material/light index must raise ValueError instead of OOM allocating millions of slots
     with pytest.raises(ValueError, match="out of bounds"):
         parse_gax("P 9999999:#ff0000\n")
@@ -124,7 +124,7 @@ def test_fastapi_v101_atoms_and_fit_2dgs_endpoints() -> None:
     with TestClient(app) as client:
         h = client.get("/health")
         assert h.status_code == 200
-        assert h.json()["version"] == "1.7.0"
+        assert h.json()["version"] == "1.8.0"
         assert h.json()["atoms_count"] >= 10
 
         r_search = client.get("/v1/atoms", params={"q": "3d soccer ball", "kind": "gax_3d"})

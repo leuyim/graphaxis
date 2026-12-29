@@ -45,7 +45,7 @@ def _png_b64(arr: np.ndarray) -> str:
 
 
 def test_v150_version() -> None:
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
 
 
 def test_v150_multi_instance_objects_detection() -> None:

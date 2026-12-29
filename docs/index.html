@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GraphAxis v1.7.0 — Zero-Diffusion Graphics &amp; Non-Destructive Editing Engine for LLMs</title>
+  <title>GraphAxis v1.8.0 — Zero-Diffusion Graphics, Rust Math Embeddings &amp; Editing Engine for LLMs</title>
   <meta name="description" content="GraphAxis is an open-source Rust + Python graphics engine for LLMs (0 MB VRAM, Vulkan GPU / CPU SIMD) featuring deterministic .gax vector/3D SDF rendering, pure-Rust RGB Guided Filter non-destructive photo editing (zero SAM/GroundingDINO), Qdrant Graph-RAG, MCP server, and OpenAI Drop-In API.">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
   <meta name="author" content="Oliver Leuyim Angel">
   <link rel="canonical" href="https://leuyim.github.io/graphaxis/">
   <link rel="alternate" type="text/markdown" href="https://leuyim.github.io/graphaxis/llms.txt" title="GraphAxis LLM Context">
-  <meta property="og:title" content="GraphAxis v1.7.0 — Zero-Diffusion Graphics Engine for LLMs">
+  <meta property="og:title" content="GraphAxis v1.8.0 — Zero-Diffusion Graphics Engine for LLMs">
   <meta property="og:description" content="Generate diagrams, 3D PBR SDF renders, and sub-pixel non-destructive photo edits in milliseconds with 0 MB VRAM. Rust wgpu/Rayon + Python + MCP + OpenAI API.">
   <meta property="og:url" content="https://leuyim.github.io/graphaxis/">
   <meta property="og:type" content="website">
@@ -18,7 +18,7 @@
   <meta property="og:image:width" content="1608">
   <meta property="og:image:height" content="586">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="GraphAxis v1.7.0 — Zero-Diffusion Graphics Engine for LLMs">
+  <meta name="twitter:title" content="GraphAxis v1.8.0 — Zero-Diffusion Graphics Engine for LLMs">
   <meta name="twitter:description" content="3.88 ms Vulkan GPU rendering, 191 ms 1-click Dijkstra recolor, 0 MB VRAM, zero SAM/GroundingDINO, MIT license.">
   <meta name="twitter:image" content="https://leuyim.github.io/graphaxis/assets/edit_soccer_before_after.png">
   <script type="application/ld+json">
@@ -29,7 +29,7 @@
         "@type": ["SoftwareApplication", "SoftwareSourceCode"],
         "@id": "https://leuyim.github.io/graphaxis/#software",
         "name": "GraphAxis",
-        "softwareVersion": "1.7.0",
+        "softwareVersion": "1.8.0",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
         "description": "Cartesian, graph-indexed, zero-diffusion graphics and non-destructive photo-editing engine for LLMs built in Rust (wgpu Vulkan / Rayon CPU) and Python with 0 MB VRAM overhead.",
@@ -239,7 +239,7 @@
 <body>
   <header>
     <div class="wrap nav">
-      <a class="brand" href="https://leuyim.github.io/graphaxis/">Graph<span>Axis</span> v1.7.0</a>
+      <a class="brand" href="https://leuyim.github.io/graphaxis/">Graph<span>Axis</span> v1.8.0</a>
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#showcase">Showcase</a>
         <a href="#benchmarks">Benchmarks</a>
@@ -254,7 +254,7 @@
   <main class="wrap">
     <section class="hero" style="border-top:0;">
       <div class="badges">
-        <span class="badge ok">v1.7.0 Latest</span>
+        <span class="badge ok">v1.8.0 Latest</span>
         <span class="badge">0 MB VRAM</span>
         <span class="badge">Rust wgpu / Rayon + Python</span>
         <span class="badge">Zero SAM / Zero GroundingDINO</span>
@@ -266,7 +266,7 @@
       </p>
       <div class="cta-row">
         <a class="btn primary" href="https://github.com/leuyim/graphaxis">View on GitHub</a>
-        <a class="btn" href="https://github.com/leuyim/graphaxis/releases/latest">Download v1.7.0 Wheels</a>
+        <a class="btn" href="https://github.com/leuyim/graphaxis/releases/latest">Download v1.8.0 Wheels</a>
         <a class="btn" href="https://leuyim.github.io/graphaxis/llms.txt">Read llms.txt</a>
         <a class="btn" href="https://leuyim.github.io/">Developer Hub</a>
       </div>
@@ -333,13 +333,13 @@
     </section>
 
     <section id="benchmarks">
-      <h2>GraphAxis v1.7.0 vs Diffusion &amp; Neural Segmentation</h2>
+      <h2>GraphAxis v1.8.0 vs Diffusion &amp; Neural Segmentation</h2>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
               <th>Metric / Capability</th>
-              <th>GraphAxis v1.7.0</th>
+              <th>GraphAxis v1.8.0</th>
               <th>Diffusion Models (e.g. FLUX)</th>
               <th>SAM + GroundingDINO</th>
             </tr>
@@ -390,7 +390,7 @@
       <h2>Quickstart</h2>
       <p style="color:var(--muted);margin-top:0;">Install prebuilt <code>cp310-abi3</code> wheels from <a href="https://github.com/leuyim/graphaxis/releases/latest">GitHub Releases</a> — no Rust compiler needed.</p>
       <pre><code># 1. Install prebuilt wheel (Linux x86_64/aarch64, macOS arm64, Windows x64)
-pip install graphaxis-1.7.0-*.whl
+pip install graphaxis-1.8.0-*.whl
 
 # 2. Run as an MCP server (Claude Desktop, Cursor, agent frameworks)
 graphaxis mcp
@@ -440,7 +440,7 @@ print(res.edit_ms, res.untouched_preserved_ratio, res.psnr_untouched)</code></pr
     <section aria-labelledby="resumen-es">
       <h2 id="resumen-es">Resumen en Espa&ntilde;ol</h2>
       <div class="es-box">
-        <strong>GraphAxis v1.7.0</strong> es un motor gr&aacute;fico determinista y de edici&oacute;n fotogr&aacute;fica no destructiva para LLMs escrito en <strong>Rust + Python</strong> (<code>0 MB VRAM</code>, licencia MIT). Renderiza escenas vectoriales, diagramas, SVG y 3D PBR SDF en milisegundos, y recolorea fotos reales sin SAM ni GroundingDINO usando <strong>Filtro Guiado RGB O(N)</strong> y <strong>Dijkstra a resoluci&oacute;n nativa</strong> preservando el 100% de los p&iacute;xeles no editados (<code>PSNR=100 dB</code>). Incluye servidor <strong>MCP</strong>, API compatible con OpenAI y Qdrant Graph-RAG.
+        <strong>GraphAxis v1.8.0</strong> es un motor gr&aacute;fico determinista, de <strong>embeddings matem&aacute;ticos en Rust</strong> (<code>21.77 &micro;s</code>, <code>696k docs/s</code>, cuantizaci&oacute;n binaria 1-bit <code>32&times;</code> y b&uacute;squeda exacta <code>recall@5=1.00</code>) y edici&oacute;n fotogr&aacute;fica no destructiva para LLMs escrito en <strong>Rust + Python</strong> (<code>0 MB VRAM</code>, licencia MIT). Renderiza escenas vectoriales, diagramas, SVG y 3D PBR SDF en milisegundos, y recolorea fotos reales sin SAM ni GroundingDINO usando <strong>Filtro Guiado RGB O(N)</strong> y <strong>Dijkstra a resoluci&oacute;n nativa</strong> preservando el 100% de los p&iacute;xeles no editados (<code>PSNR=100 dB</code>). Incluye servidor <strong>MCP</strong>, API compatible con OpenAI y Qdrant Graph-RAG.
       </div>
     </section>
   </main>

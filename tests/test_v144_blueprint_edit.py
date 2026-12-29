@@ -45,7 +45,7 @@ def _make_soccer_scene(size: int = 320) -> np.ndarray:
 
 
 def test_v144_version_and_edit_ref() -> None:
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
     ref = edit_ops_reference()
     assert "roi_ellipse" in ref
     assert "edit_targets" in ref

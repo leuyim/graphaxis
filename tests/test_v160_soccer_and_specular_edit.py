@@ -21,7 +21,7 @@ from graphaxis.ir.schema import VALID_PATTERNS, VALID_SKIES
 
 
 def test_v160_version_and_ir_allowlists() -> None:
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"
     assert "daylight" in VALID_SKIES and "stadium" in VALID_SKIES
     assert "grass" in VALID_PATTERNS and "turf" in VALID_PATTERNS
 

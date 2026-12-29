@@ -97,4 +97,4 @@ def test_mcp_unknown_expert_returns_available_experts_and_syntax_ref():
     assert "vector_icons" in ids
     assert "sdf_ring" in payload["syntax_reference"]
     assert "sdf_arc" in payload["syntax_reference"]
-    assert graphaxis.__version__ == "1.7.0"
+    assert graphaxis.__version__ == "1.8.0"

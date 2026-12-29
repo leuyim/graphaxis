@@ -14,7 +14,14 @@ import numpy as np
 from ..ir.parser import scene_to_gax
 from ..ir.schema import SceneGraph
 from .contracts import MemoryHit, VectorMemoryStore
-from .vectors import SEMANTIC_DIM, STRUCTURAL_DIM, compute_structural_vector, compute_text_vector
+from .vectors import (
+    SEMANTIC_DIM,
+    STRUCTURAL_DIM,
+    RemoteEmbedder,
+    compute_structural_vector,
+    compute_text_vector,
+    fast_cosine_search,
+)
 
 try:
     from qdrant_client import QdrantClient
@@ -45,10 +52,27 @@ class GraphMemoryStore(VectorMemoryStore):
     ) -> None:
         self.collection_name = collection_name
         self.max_points = max(1, int(max_points))
-        self.embed_fn = embed_fn or (lambda txt: compute_text_vector(txt, SEMANTIC_DIM))
+        if embed_fn is not None:
+            self.embed_fn = embed_fn
+        elif os.environ.get("GRAPHAXIS_EMBED_URL"):
+            try:
+                self.embed_fn = RemoteEmbedder(
+                    os.environ["GRAPHAXIS_EMBED_URL"],
+                    model=os.environ.get("GRAPHAXIS_EMBED_MODEL", "nomic-embed-text"),
+                    api_key=os.environ.get("GRAPHAXIS_EMBED_API_KEY"),
+                    dim=SEMANTIC_DIM,
+                )
+            except Exception:
+                self.embed_fn = lambda txt: compute_text_vector(txt, SEMANTIC_DIM)
+        else:
+            self.embed_fn = lambda txt: compute_text_vector(txt, SEMANTIC_DIM)
         self.backend_mode = "stateless"
         self.client: Any = None
         self._mem_points: dict[str, dict[str, Any]] = {}
+        self._matrix_dirty = True
+        self._mem_keys: list[str] = []
+        self._mem_mat_sem: Optional[np.ndarray] = None
+        self._mem_mat_str: Optional[np.ndarray] = None
         self.init_warnings: list[str] = []
         self._lock = threading.RLock()
 
@@ -140,6 +164,7 @@ class GraphMemoryStore(VectorMemoryStore):
                 "semantic": np.asarray(sem, dtype=np.float32),
                 "payload": full_payload,
             }
+            self._matrix_dirty = True
             return True
 
     def index_scene(
@@ -154,7 +179,9 @@ class GraphMemoryStore(VectorMemoryStore):
         rgba: Optional[np.ndarray] = None,
     ) -> bool:
         s_vec = compute_structural_vector(scene, rgba)
-        t_vec = self.embed_fn(f"{prompt} {' '.join(tags or [])} {expert_id or ''}")
+        # Keep semantic cache vector centered on prompt (tags/expert stay filterable in payload)
+        sem_text = (prompt or "").strip() or f"{' '.join(tags or [])} {expert_id or ''}".strip()
+        t_vec = self.embed_fn(sem_text)
         payload: dict[str, Any] = {
             "prompt": prompt,
             "tags": list(tags or []),
@@ -210,16 +237,32 @@ class GraphMemoryStore(VectorMemoryStore):
                     )
                 return hits
 
-            # Stateless NumPy cosine fallback
-            q = np.asarray(vector, dtype=np.float32)
-            q_norm = float(np.linalg.norm(q))
-            if q_norm <= 1e-8:
-                return []
-            q /= q_norm
+            # Fast Rust BQ+POPCNT / Rayon contiguous matrix cosine fallback
+            if self._matrix_dirty or self._mem_mat_sem is None or self._mem_mat_str is None:
+                self._mem_keys = list(self._mem_points.keys())
+                if self._mem_keys:
+                    self._mem_mat_sem = np.stack([self._mem_points[k]["semantic"] for k in self._mem_keys], axis=0)
+                    self._mem_mat_str = np.stack([self._mem_points[k]["structural"] for k in self._mem_keys], axis=0)
+                else:
+                    self._mem_mat_sem = np.zeros((0, SEMANTIC_DIM), dtype=np.float32)
+                    self._mem_mat_str = np.zeros((0, STRUCTURAL_DIM), dtype=np.float32)
+                self._matrix_dirty = False
 
+            mat = self._mem_mat_sem if vector_name == "semantic" else self._mem_mat_str
+            if mat is None or mat.shape[0] == 0:
+                return []
+
+            raw_hits = fast_cosine_search(
+                vector,
+                mat,
+                top_k=mat.shape[0] if filters else limit,
+                min_score=min_score,
+                use_bq_prefilter=False,
+            )
             scored: list[MemoryHit] = []
-            for pid, entry in self._mem_points.items():
-                pl = entry["payload"]
+            for row_idx, sc in raw_hits:
+                pid = self._mem_keys[row_idx]
+                pl = self._mem_points[pid]["payload"]
                 if filters:
                     skip = False
                     for k, allowed in filters.items():
@@ -229,24 +272,19 @@ class GraphMemoryStore(VectorMemoryStore):
                                 break
                     if skip:
                         continue
-                dv = entry[vector_name]
-                d_norm = float(np.linalg.norm(dv))
-                if d_norm <= 1e-8:
-                    continue
-                sc = float(np.dot(q, dv / d_norm))
-                if sc >= min_score:
-                    scored.append(
-                        MemoryHit(
-                            point_id=pid,
-                            score=round(sc, 4),
-                            vector_name=vector_name,
-                            tags=list(pl.get("tags", [])),
-                            verified=bool(pl.get("verified", False)),
-                            payload=dict(pl),
-                        )
+                scored.append(
+                    MemoryHit(
+                        point_id=pid,
+                        score=round(float(sc), 4),
+                        vector_name=vector_name,
+                        tags=list(pl.get("tags", [])),
+                        verified=bool(pl.get("verified", False)),
+                        payload=dict(pl),
                     )
-            scored.sort(key=lambda h: h.score, reverse=True)
-            return scored[:limit]
+                )
+                if len(scored) >= limit:
+                    break
+            return scored
 
     def search_by_prompt(
         self,

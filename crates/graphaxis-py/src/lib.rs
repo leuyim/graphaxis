@@ -1,3 +1,4 @@
+use graphaxis_core::embed::{binary_quantize, embed_text, embed_texts_batch, search_cosine_topk};
 use graphaxis_core::mesh3d::{render_mesh3d, MeshCameraCfg, MeshMatCfg};
 use graphaxis_core::splat2d::{fit_2dgs, render_2dgs, Gaussian2D};
 use graphaxis_core::vision::{point_segment_fullres, refine_dark_panels_fullres, rgb_guided_filter};
@@ -239,6 +240,68 @@ fn refine_dark_panels_native<'py>(
     Ok(PyBytes::new(py, bytes))
 }
 
+#[pyfunction]
+#[pyo3(signature = (text, dim=64))]
+fn embed_text_native(text: &str, dim: usize) -> Vec<f32> {
+    embed_text(text, dim)
+}
+
+#[pyfunction]
+#[pyo3(signature = (texts, dim=64))]
+fn embed_texts_batch_native<'py>(
+    py: Python<'py>,
+    texts: Vec<String>,
+    dim: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let mat = embed_texts_batch(&texts, dim);
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(mat.as_ptr() as *const u8, mat.len() * std::mem::size_of::<f32>())
+    };
+    Ok(PyBytes::new(py, bytes))
+}
+
+#[pyfunction]
+fn binary_quantize_native<'py>(
+    py: Python<'py>,
+    matrix_f32: &[u8],
+    dim: usize,
+) -> PyResult<(Bound<'py, PyBytes>, usize)> {
+    if matrix_f32.len() % 4 != 0 {
+        return Err(PyValueError::new_err("matrix_f32 byte length must be a multiple of 4"));
+    }
+    let floats: Vec<f32> = matrix_f32
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let (packed, wpv) = binary_quantize(&floats, dim).map_err(PyValueError::new_err)?;
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(packed.as_ptr() as *const u8, packed.len() * std::mem::size_of::<u64>())
+    };
+    Ok((PyBytes::new(py, bytes), wpv))
+}
+
+#[pyfunction]
+#[pyo3(signature = (query, matrix_f32, dim, top_k=10, min_score=-1.0, use_bq_prefilter=true, prefilter_factor=8))]
+fn search_vectors_native(
+    query: Vec<f32>,
+    matrix_f32: &[u8],
+    dim: usize,
+    top_k: usize,
+    min_score: f32,
+    use_bq_prefilter: bool,
+    prefilter_factor: usize,
+) -> PyResult<Vec<(usize, f32)>> {
+    if matrix_f32.len() % 4 != 0 {
+        return Err(PyValueError::new_err("matrix_f32 byte length must be a multiple of 4"));
+    }
+    let mat: Vec<f32> = matrix_f32
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    search_cosine_topk(&query, &mat, dim, top_k, min_score, use_bq_prefilter, prefilter_factor)
+        .map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_scene, m)?)?;
@@ -249,5 +312,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(guided_filter_native, m)?)?;
     m.add_function(wrap_pyfunction!(point_segment_native, m)?)?;
     m.add_function(wrap_pyfunction!(refine_dark_panels_native, m)?)?;
+    m.add_function(wrap_pyfunction!(embed_text_native, m)?)?;
+    m.add_function(wrap_pyfunction!(embed_texts_batch_native, m)?)?;
+    m.add_function(wrap_pyfunction!(binary_quantize_native, m)?)?;
+    m.add_function(wrap_pyfunction!(search_vectors_native, m)?)?;
     Ok(())
 }
