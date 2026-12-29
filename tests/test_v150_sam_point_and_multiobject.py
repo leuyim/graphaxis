@@ -1,4 +1,4 @@
-"""Tests for GraphAxis v1.5.0:
+"""Tests for GraphAxis v1.5.1:
 - Zero-VRAM SAM-style point_prompt / negative_points segmentation (OKLab Dijkstra)
 - Moore-neighbor + RDP contour polygon extraction & rasterization
 - Multi-instance foreground objects[] detection in analyze_image()
@@ -45,7 +45,7 @@ def _png_b64(arr: np.ndarray) -> str:
 
 
 def test_v150_version() -> None:
-    assert graphaxis.__version__ == "1.5.0"
+    assert graphaxis.__version__ == "1.5.1"
 
 
 def test_v150_multi_instance_objects_detection() -> None:
@@ -62,6 +62,10 @@ def test_v150_multi_instance_objects_detection() -> None:
         assert len(o["dimensions_px"]) == 2
         assert o["id"] in info["edit_targets"]
     assert "OBJECTS (2)" in info["llm_scene_brief"]
+    assert "of image" in info["llm_scene_brief"]
+    assert "of foreground" in info["llm_scene_brief"]
+    for sl in info["layers"]["foreground"]["color_sublayers"]:
+        assert "layer_area_ratio" in sl and sl["layer_area_ratio"] > 0.0
 
 
 def test_v150_point_prompt_and_negative_points() -> None:

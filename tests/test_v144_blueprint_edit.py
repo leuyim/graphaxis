@@ -1,4 +1,4 @@
-"""Regression & feature tests for GraphAxis v1.5.0:
+"""Regression & feature tests for GraphAxis v1.5.1:
 - Structured Zero-SAM Layer + Coordinate Blueprint in analyze_image()
 - Elliptical/circular ROI (roi_ellipse, roi_circle, roi_shape='ellipse')
 - EditOp aliases (replace_color, change_color, swap_color)
@@ -45,7 +45,7 @@ def _make_soccer_scene(size: int = 320) -> np.ndarray:
 
 
 def test_v144_version_and_edit_ref() -> None:
-    assert graphaxis.__version__ == "1.5.0"
+    assert graphaxis.__version__ == "1.5.1"
     ref = edit_ops_reference()
     assert "roi_ellipse" in ref
     assert "edit_targets" in ref

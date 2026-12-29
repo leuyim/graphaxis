@@ -545,9 +545,14 @@ def _build_scene_brief(
             f"- FOREGROUND ({fg_layer['shape_hint']}, {fg_layer['area_ratio']:.1%}): "
             f"bbox_px={fg_layer['bbox_px']} dims={fg_layer['dimensions_px'][0]}x{fg_layer['dimensions_px'][1]}px{ell_txt}"
         )
+        fg_area_r = max(float(fg_layer.get("area_ratio", 0.0)), 1e-4)
         for sl in fg_layer.get("color_sublayers", [])[:5]:
+            fg_pct = sl.get("layer_area_ratio")
+            if fg_pct is None:
+                fg_pct = sl["area_ratio"] / fg_area_r
             lines.append(
-                f"  * {sl['id']}: {sl['area_ratio']:.1%}, ~{sl['component_count']} parts, hex={sl['hex']}, "
+                f"  * {sl['id']}: {sl['area_ratio']:.1%} of image (~{fg_pct:.1%} of foreground), "
+                f"~{sl['component_count']} parts, hex={sl['hex']}, "
                 f"L={sl['l_range'][0]:.2f}..{sl['l_range'][1]:.2f}, bbox_norm={sl['bbox_norm']}"
             )
     if objects:
@@ -677,9 +682,13 @@ def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
         fg_sublayers = _extract_color_sublayers(
             arr_rgb, oklch, fg_effective_mask, "foreground", seg, fg_roi_ellipse, fg_roi_box
         )
+        fg_area_ratio = round(float(np.sum(fg_effective_mask)) / total_px, 4)
+        fg_denom = max(fg_area_ratio, 1e-4)
+        for sl in fg_sublayers:
+            sl["layer_area_ratio"] = round(sl["area_ratio"] / fg_denom, 4)
         fg_layer = {
             "region_ids": sorted(fg_region_ids),
-            "area_ratio": round(float(np.sum(fg_effective_mask)) / total_px, 4),
+            "area_ratio": fg_area_ratio,
             "shape_hint": shape_hint,
             "bbox_px": [ex1, ey1, ex2, ey2],
             "bbox_norm": [
