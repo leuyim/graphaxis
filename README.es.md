@@ -448,7 +448,12 @@ Inicia con `graphaxis serve --host 127.0.0.1 --port 8787`. Todas las rutas `/v1/
 
 ## Referencia del Servidor MCP (13 Herramientas)
 
-Compatible con **Claude Desktop**, **Cursor**, **Windsurf** y **Smithery** ([`smithery.yaml`](smithery.yaml), [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md)):
+Compatible con **Fermion Collider** ([docs/FERMION_COLLIDER.md](docs/FERMION_COLLIDER.md), [`examples/collider/mcp_graphaxis.json`](examples/collider/mcp_graphaxis.json)), **Claude Desktop**, **Cursor**, **Windsurf** y **Smithery** ([`smithery.yaml`](smithery.yaml), [docs/MCP_DIRECTORIES.md](docs/MCP_DIRECTORIES.md)):
+
+```bash
+# Fermion Collider + Neutrino-2 (4.8 GB LLM + 0 MB VRAM GraphAxis)
+collider --mcp-config examples/collider/mcp_graphaxis.json
+```
 
 ```json
 {
