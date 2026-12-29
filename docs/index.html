@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GraphAxis v1.7.0 — Zero-Diffusion Graphics &amp; Non-Destructive Editing Engine for LLMs</title>
+  <meta name="description" content="GraphAxis is an open-source Rust + Python graphics engine for LLMs (0 MB VRAM, Vulkan GPU / CPU SIMD) featuring deterministic .gax vector/3D SDF rendering, pure-Rust RGB Guided Filter non-destructive photo editing (zero SAM/GroundingDINO), Qdrant Graph-RAG, MCP server, and OpenAI Drop-In API.">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+  <meta name="author" content="Oliver Leuyim Angel">
+  <link rel="canonical" href="https://leuyim.github.io/graphaxis/">
+  <link rel="alternate" type="text/markdown" href="https://leuyim.github.io/graphaxis/llms.txt" title="GraphAxis LLM Context">
+  <meta property="og:title" content="GraphAxis v1.7.0 — Zero-Diffusion Graphics Engine for LLMs">
+  <meta property="og:description" content="Generate diagrams, 3D PBR SDF renders, and sub-pixel non-destructive photo edits in milliseconds with 0 MB VRAM. Rust wgpu/Rayon + Python + MCP + OpenAI API.">
+  <meta property="og:url" content="https://leuyim.github.io/graphaxis/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="GraphAxis by Oliver Leuyim Angel (@leuyim)">
+  <meta property="og:image" content="https://leuyim.github.io/graphaxis/assets/edit_soccer_before_after.png">
+  <meta property="og:image:width" content="1608">
+  <meta property="og:image:height" content="586">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="GraphAxis v1.7.0 — Zero-Diffusion Graphics Engine for LLMs">
+  <meta name="twitter:description" content="3.88 ms Vulkan GPU rendering, 191 ms 1-click Dijkstra recolor, 0 MB VRAM, zero SAM/GroundingDINO, MIT license.">
+  <meta name="twitter:image" content="https://leuyim.github.io/graphaxis/assets/edit_soccer_before_after.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+        "@id": "https://leuyim.github.io/graphaxis/#software",
+        "name": "GraphAxis",
+        "softwareVersion": "1.7.0",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "description": "Cartesian, graph-indexed, zero-diffusion graphics and non-destructive photo-editing engine for LLMs built in Rust (wgpu Vulkan / Rayon CPU) and Python with 0 MB VRAM overhead.",
+        "url": "https://leuyim.github.io/graphaxis/",
+        "codeRepository": "https://github.com/leuyim/graphaxis",
+        "downloadUrl": "https://github.com/leuyim/graphaxis/releases/latest",
+        "license": "https://opensource.org/licenses/MIT",
+        "programmingLanguage": ["Rust", "Python"],
+        "screenshot": "https://leuyim.github.io/graphaxis/assets/edit_soccer_before_after.png",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Oliver Leuyim Angel",
+          "alternateName": "leuyim",
+          "url": "https://leuyim.github.io/",
+          "sameAs": [
+            "https://github.com/leuyim",
+            "https://leuyim.github.io/",
+            "https://www.dimworks.org"
+          ]
+        },
+        "featureList": [
+          "3.88 ms Vulkan GPU and ~18 ms CPU SIMD 512x512 rendering",
+          "Pure-Rust O(N) RGB Color Guided Filter (He et al.) and full-resolution minimax Dijkstra point segmentation",
+          "Non-destructive OKLCH and Shafer dichromatic clearcoat recoloring with untouched_preserved_ratio=1.0",
+          "Multi-channel RGB, Depth, Normals, and Masks output",
+          "3D PBR SDF raymarching, Radiance Cascades GI, and BVH mesh rendering",
+          "Reality Cascade Paths A through D for optional photorealistic refinement",
+          "Native MCP server, OpenAI-compatible image API, SSE Web Studio, and Qdrant Graph-RAG"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://leuyim.github.io/graphaxis/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does GraphAxis compare to diffusion models like FLUX?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "GraphAxis renders structured graphics, diagrams, UI, posters, SVG, and 3D SDF scenes deterministically in 3.88 ms (Vulkan GPU) or ~18 ms (CPU) using ~50 MB RAM and 0 MB VRAM, with exact text and non-destructive node editing. For photographic human/DSLR synthesis from scratch, GraphAxis acts as a scene director exporting aligned Depth, Normals, and Masks to optional lightweight refiners (Path D)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can GraphAxis edit real photos without SAM or GroundingDINO?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Starting in v1.7.0, GraphAxis runs a pure-Rust O(N) 3-channel RGB Color Guided Filter (He et al.), full-resolution minimax geodesic-barrier Dijkstra point segmentation, morphological opening, 2-sided stitching-trench glare completion, and Shafer dichromatic clearcoat OKLCH recoloring on CPU with 0 MB VRAM. Verified benchmarks achieve 275.2 ms for full 7-pentagon recolor and 191.2 ms for 1-click point_prompt recolor with untouched_preserved_ratio=1.0 and PSNR=100.0 dB."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does GraphAxis work with Ollama, llama.cpp, Claude Desktop, and OpenAI-compatible clients?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. GraphAxis exposes a native MCP server (graphaxis mcp) for Claude Desktop and agentic orchestrators, plus an OpenAI Drop-In HTTP API (/v1/images/generations and /v1/images/edits) compatible with Open WebUI, n8n, Ollama, llama.cpp, and FastAPI backends."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What is the Reality Cascade (Paths A to D)?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Reality Cascade lets users choose or auto-fallback across four tiers: Path A (pure vector/SDF), Path B (3D PBR raymarch/BVH meshes), Path C (Qdrant 2DGS Visual Atom composition), and Path D (optional lightweight micro-refiner guided by exact RGB, Depth, Normals, and Masks before crisp vector/text restamping)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Do I need a Rust compiler to install GraphAxis?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. GitHub Actions automatically builds and attaches precompiled cp310-abi3 wheels for Linux (x86_64 and aarch64), macOS (arm64), and Windows (x64) on every GitHub Release. Download the wheel from Releases and install it in seconds with pip."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What license is GraphAxis released under?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "GraphAxis is released under the permissive MIT License, making it free for personal, academic, and commercial use."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #111c32;
+      --surface-2: #162442;
+      --border: #243554;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #22d3ee;
+      --ok: #34d399;
+      --radius: 12px;
+      --maxw: 1120px;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+      background: radial-gradient(circle at top right, #162849 0%, var(--bg) 42%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 20px; }
+    header {
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 18, 32, 0.9);
+      position: sticky; top: 0; z-index: 10;
+      backdrop-filter: blur(8px);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 14px 0; flex-wrap: wrap;
+    }
+    .brand { font-weight: 700; font-size: 1.05rem; color: #fff; }
+    .brand span { color: var(--accent); }
+    .nav-links { display: flex; gap: 18px; font-size: 0.92rem; flex-wrap: wrap; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: #fff; }
+    .hero { padding: 48px 0 32px; }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .badge {
+      font-size: 0.78rem; font-weight: 600;
+      padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--surface);
+      color: var(--accent-2);
+    }
+    .badge.ok { color: var(--ok); }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.15; margin: 0 0 16px; color: #fff;
+    }
+    .tldr {
+      font-size: 1.1rem; color: #cbd5e1; max-width: 820px; margin: 0 0 24px;
+    }
+    .cta-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 28px; }
+    .btn {
+      display: inline-block; padding: 10px 18px; border-radius: 8px;
+      font-weight: 600; font-size: 0.95rem; border: 1px solid var(--border);
+      background: var(--surface); color: #fff;
+    }
+    .btn.primary { background: var(--accent); color: #061221; border-color: var(--accent); }
+    .btn:hover { text-decoration: none; filter: brightness(1.08); }
+    .hero-shot {
+      margin: 0; border-radius: var(--radius); overflow: hidden;
+      border: 1px solid var(--border); background: #0a101d;
+    }
+    .hero-shot img { width: 100%; height: auto; display: block; }
+    .hero-shot figcaption {
+      padding: 12px 16px; font-size: 0.88rem; color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    section { padding: 36px 0; border-top: 1px solid rgba(36, 53, 84, 0.55); }
+    h2 { font-size: 1.55rem; color: #fff; margin: 0 0 12px; }
+    h3 { font-size: 1.1rem; color: #fff; margin: 0 0 8px; }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden; display: flex; flex-direction: column;
+    }
+    .card img { width: 100%; aspect-ratio: 4/3; object-fit: cover; display: block; background: #0a101d; }
+    .card-body { padding: 14px; }
+    .card-body p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); font-size: 0.92rem; }
+    th, td { padding: 12px 14px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--surface-2); color: #fff; font-weight: 600; }
+    tr:last-child td { border-bottom: 0; }
+    pre {
+      background: #070d18; border: 1px solid var(--border); border-radius: 10px;
+      padding: 16px; overflow-x: auto; font-size: 0.87rem; color: #e2e8f0; margin: 12px 0;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    details {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 14px 16px; margin-bottom: 10px;
+    }
+    summary { cursor: pointer; font-weight: 600; color: #fff; }
+    details p { margin: 10px 0 0; color: #cbd5e1; font-size: 0.95rem; }
+    .es-box {
+      background: var(--surface); border-left: 4px solid var(--accent);
+      border-radius: 8px; padding: 18px 20px; color: #cbd5e1;
+    }
+    footer {
+      border-top: 1px solid var(--border); padding: 28px 0 40px;
+      color: var(--muted); font-size: 0.88rem;
+    }
+    .footer-links { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="https://leuyim.github.io/graphaxis/">Graph<span>Axis</span> v1.7.0</a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#showcase">Showcase</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/leuyim/graphaxis">GitHub</a>
+        <a href="https://leuyim.github.io/">All @leuyim Repos</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" style="border-top:0;">
+      <div class="badges">
+        <span class="badge ok">v1.7.0 Latest</span>
+        <span class="badge">0 MB VRAM</span>
+        <span class="badge">Rust wgpu / Rayon + Python</span>
+        <span class="badge">Zero SAM / Zero GroundingDINO</span>
+        <span class="badge">MIT License</span>
+      </div>
+      <h1>Zero-Diffusion Graphics &amp; Non-Destructive Editing Engine for LLMs</h1>
+      <p class="tldr">
+        <strong>GraphAxis</strong> is an open-source Cartesian, graph-indexed rendering and photo-editing engine built in Rust and Python. It lets any LLM generate exact diagrams, 3D PBR SDF scenes, SVGs, and multi-channel outputs (RGB, Depth, Normals, Masks) in <strong>3.88 ms</strong> on Vulkan GPU—and perform sub-pixel non-destructive photo recoloring in <strong>191–275 ms on CPU with 0 MB VRAM</strong>.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/leuyim/graphaxis">View on GitHub</a>
+        <a class="btn" href="https://github.com/leuyim/graphaxis/releases/latest">Download v1.7.0 Wheels</a>
+        <a class="btn" href="https://leuyim.github.io/graphaxis/llms.txt">Read llms.txt</a>
+        <a class="btn" href="https://leuyim.github.io/">Developer Hub</a>
+      </div>
+      <figure class="hero-shot">
+        <img src="assets/edit_soccer_before_after.png" width="1608" height="586" alt="Before and after non-destructive soccer ball recolor using GraphAxis v1.7.0 pure-Rust RGB Guided Filter (275 ms) and full-resolution Dijkstra point prompt (191 ms) with 0 MB VRAM and 100 percent untouched pixel preservation">
+        <figcaption>Real 768&times;768 photo edited deterministically by GraphAxis v1.7.0: all 7 dark pentagons recolored to glossy red in <strong>275.2 ms</strong> (zero gray glare wedges, zero seam leaks) and 1-click center pentagon to gold in <strong>191.2 ms</strong> — <code>untouched_preserved_ratio=1.0</code>, <code>PSNR=100.0 dB</code>, <strong>0 MB VRAM</strong>.</figcaption>
+      </figure>
+    </section>
+
+    <section id="showcase">
+      <h2>Visual Showcase</h2>
+      <p style="color:var(--muted);margin-top:0;">Verified renders produced directly by GraphAxis core engines (Path A vector/SDF, Path B 3D PBR raymarching &amp; BVH meshes, and Path D hybrid refinement).</p>
+      <div class="grid">
+        <article class="card">
+          <img src="assets/studio_3d_soccer.png" loading="lazy" alt="Pure-Rust 3D PBR SDF soccer ball rendered on procedural daylight grass in 451.9 ms with 0 MB VRAM">
+          <div class="card-body">
+            <h3>3D PBR SDF Soccer Ball</h3>
+            <p>768&times;768 <code>studio_max</code> daylight grass &amp; bokeh sky in <strong>451.9 ms</strong>, 0 VRAM.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/path_d_eiffel_tower.png" loading="lazy" alt="GraphAxis Path D Eiffel Tower hybrid photorealistic showcase">
+          <div class="card-body">
+            <h3>Path D: Eiffel Tower</h3>
+            <p>Deterministic scene layout + aligned Depth/Normals/Masks feeding optional refiner.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/path_d_arcos_queretaro.png" loading="lazy" alt="GraphAxis Path D Arcos de Queretaro hybrid photorealistic showcase">
+          <div class="card-body">
+            <h3>Path D: Arcos de Quer&eacute;taro</h3>
+            <p>Modular Reality Cascade composition honoring architectural geometry.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/studio_cinema_hdr.png" loading="lazy" alt="GraphAxis Cinema HDR procedural lighting showcase">
+          <div class="card-body">
+            <h3>Cinema HDR Lighting</h3>
+            <p>Procedural tone-mapping, volumetric atmosphere, and crisp contrast.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/radiance_gi_3d.png" loading="lazy" alt="GraphAxis 3D Radiance Cascades global illumination render">
+          <div class="card-body">
+            <h3>Radiance Cascades GI (3D)</h3>
+            <p>Fast multi-bounce global illumination without neural denoising overhead.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/mesh3d_bvh_pbr.png" loading="lazy" alt="GraphAxis BVH 3D mesh PBR render">
+          <div class="card-body">
+            <h3>BVH 3D Mesh PBR</h3>
+            <p>Deterministic <code>.glb</code>/<code>.obj</code> import with raytraced BVH acceleration in Rust.</p>
+          </div>
+        </article>
+        <article class="card">
+          <img src="assets/tech_diagram.png" loading="lazy" alt="GraphAxis deterministic technical architecture diagram with WCAG-checked typography">
+          <div class="card-body">
+            <h3>Exact Technical Diagrams</h3>
+            <p>Cartesian <code>[-1, 1]</code> layout, DejaVu typography, and WCAG contrast checks.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <h2>GraphAxis v1.7.0 vs Diffusion &amp; Neural Segmentation</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Metric / Capability</th>
+              <th>GraphAxis v1.7.0</th>
+              <th>Diffusion Models (e.g. FLUX)</th>
+              <th>SAM + GroundingDINO</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>512&times;512 Structured Render</td>
+              <td><strong>3.88 ms</strong> (Vulkan) / <strong>~18 ms</strong> (CPU)</td>
+              <td>Multi-second GPU inference</td>
+              <td>Not a renderer</td>
+            </tr>
+            <tr>
+              <td>VRAM Footprint</td>
+              <td><strong>0 MB VRAM</strong> (~50 MB RAM)</td>
+              <td>8–24+ GB VRAM</td>
+              <td>2–8 GB VRAM</td>
+            </tr>
+            <tr>
+              <td>768&times;768 Multi-Panel Recolor</td>
+              <td><strong>275.2 ms</strong> (<code>untouched_preserved_ratio=1.0</code>)</td>
+              <td>Regenerates untouched pixels</td>
+              <td>Requires separate mask + inpaint</td>
+            </tr>
+            <tr>
+              <td>1-Click Sub-Pixel Selection</td>
+              <td><strong>191.2 ms</strong> full-res Dijkstra + RGB Guided Filter</td>
+              <td>Not supported natively</td>
+              <td>Heavy neural ViT pass</td>
+            </tr>
+            <tr>
+              <td>Text &amp; Spatial Accuracy</td>
+              <td>Exact DejaVu + WCAG contrast + JSON coordinates</td>
+              <td>Probabilistic / prone to spelling drift</td>
+              <td>Bounding boxes only</td>
+            </tr>
+            <tr>
+              <td>Photoreal Human Synthesis</td>
+              <td>Via optional Path D refiner fed by Depth/Normals/Masks</td>
+              <td>Native strength</td>
+              <td>Not applicable</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Quickstart</h2>
+      <p style="color:var(--muted);margin-top:0;">Install prebuilt <code>cp310-abi3</code> wheels from <a href="https://github.com/leuyim/graphaxis/releases/latest">GitHub Releases</a> — no Rust compiler needed.</p>
+      <pre><code># 1. Install prebuilt wheel (Linux x86_64/aarch64, macOS arm64, Windows x64)
+pip install graphaxis-1.7.0-*.whl
+
+# 2. Run as an MCP server (Claude Desktop, Cursor, agent frameworks)
+graphaxis mcp
+
+# 3. Or run as an OpenAI Drop-In image server (/v1/images/generations &amp; /edits)
+graphaxis serve --port 8080</code></pre>
+      <pre><code># Non-destructive photo editing in Python (0 MB VRAM, PSNR=100 dB untouched)
+import numpy as np
+from PIL import Image
+from graphaxis.edit.editor import HybridImageEditor, EditOp
+
+rgba = np.asarray(Image.open("soccer.png").convert("RGBA"))
+res = HybridImageEditor(rgba).apply([
+    EditOp.from_dict({"op": "recolor", "query": "paneles negros del balon", "color": "#d91e2a"})
+])
+print(res.edit_ms, res.untouched_preserved_ratio, res.psnr_untouched)</code></pre>
+    </section>
+
+    <section id="faq">
+      <h2>Frequently Asked Questions</h2>
+      <details open>
+        <summary>How does GraphAxis compare to diffusion models like FLUX?</summary>
+        <p>GraphAxis renders structured graphics, diagrams, UI, posters, SVG, and 3D SDF scenes deterministically in 3.88 ms (Vulkan GPU) or ~18 ms (CPU) using ~50 MB RAM and 0 MB VRAM, with exact text and non-destructive node editing. For photographic human/DSLR synthesis from scratch, GraphAxis acts as a scene director exporting aligned Depth, Normals, and Masks to optional lightweight refiners (Path D).</p>
+      </details>
+      <details>
+        <summary>Can GraphAxis edit real photos without SAM or GroundingDINO?</summary>
+        <p>Yes. Starting in v1.7.0, GraphAxis runs a pure-Rust O(N) 3-channel RGB Color Guided Filter (He et al.), full-resolution minimax geodesic-barrier Dijkstra point segmentation, morphological opening, 2-sided stitching-trench glare completion, and Shafer dichromatic clearcoat OKLCH recoloring on CPU with 0 MB VRAM. Verified benchmarks achieve 275.2 ms for full 7-pentagon recolor and 191.2 ms for 1-click <code>point_prompt</code> recolor with <code>untouched_preserved_ratio=1.0</code> and <code>PSNR=100.0 dB</code>.</p>
+      </details>
+      <details>
+        <summary>Does GraphAxis work with Ollama, llama.cpp, Claude Desktop, and OpenAI-compatible clients?</summary>
+        <p>Yes. GraphAxis exposes a native MCP server (<code>graphaxis mcp</code>) for Claude Desktop and agentic orchestrators, plus an OpenAI Drop-In HTTP API (<code>/v1/images/generations</code> and <code>/v1/images/edits</code>) compatible with Open WebUI, n8n, Ollama, llama.cpp, and FastAPI backends.</p>
+      </details>
+      <details>
+        <summary>What is the Reality Cascade (Paths A to D)?</summary>
+        <p>Reality Cascade lets users choose or auto-fallback across four tiers: Path A (pure vector/SDF), Path B (3D PBR raymarch/BVH meshes), Path C (Qdrant 2DGS Visual Atom composition), and Path D (optional lightweight micro-refiner guided by exact RGB, Depth, Normals, and Masks before crisp vector/text restamping).</p>
+      </details>
+      <details>
+        <summary>Do I need a Rust compiler to install GraphAxis?</summary>
+        <p>No. GitHub Actions automatically builds and attaches precompiled <code>cp310-abi3</code> wheels for Linux (<code>x86_64</code> and <code>aarch64</code>), macOS (<code>arm64</code>), and Windows (<code>x64</code>) on every GitHub Release. Download the wheel from Releases and install it in seconds with <code>pip</code>.</p>
+      </details>
+      <details>
+        <summary>What license is GraphAxis released under?</summary>
+        <p>GraphAxis is released under the permissive MIT License, making it free for personal, academic, and commercial use.</p>
+      </details>
+    </section>
+
+    <section aria-labelledby="resumen-es">
+      <h2 id="resumen-es">Resumen en Espa&ntilde;ol</h2>
+      <div class="es-box">
+        <strong>GraphAxis v1.7.0</strong> es un motor gr&aacute;fico determinista y de edici&oacute;n fotogr&aacute;fica no destructiva para LLMs escrito en <strong>Rust + Python</strong> (<code>0 MB VRAM</code>, licencia MIT). Renderiza escenas vectoriales, diagramas, SVG y 3D PBR SDF en milisegundos, y recolorea fotos reales sin SAM ni GroundingDINO usando <strong>Filtro Guiado RGB O(N)</strong> y <strong>Dijkstra a resoluci&oacute;n nativa</strong> preservando el 100% de los p&iacute;xeles no editados (<code>PSNR=100 dB</code>). Incluye servidor <strong>MCP</strong>, API compatible con OpenAI y Qdrant Graph-RAG.
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="footer-links">
+        <a href="https://leuyim.github.io/">Developer Hub (@leuyim)</a>
+        <a href="https://github.com/leuyim/graphaxis">GitHub Repository</a>
+        <a href="https://github.com/leuyim/graphaxis/releases/latest">Releases</a>
+        <a href="https://leuyim.github.io/graphaxis/llms.txt">llms.txt</a>
+        <a href="https://leuyim.github.io/graphaxis/sitemap.xml">sitemap.xml</a>
+        <a href="https://www.dimworks.org">Dim Works</a>
+      </div>
+      <p style="margin:0;">&copy; 2026 Oliver Leuyim Angel (<a href="https://github.com/leuyim">@leuyim</a>) &middot; Dim Works &middot; MIT License.</p>
+    </div>
+  </footer>
+</body>
+</html>

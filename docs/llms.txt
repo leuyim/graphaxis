@@ -1,0 +1,33 @@
+# GraphAxis
+
+> Cartesian, graph-indexed, zero-diffusion graphics and non-destructive photo-editing engine for LLMs built in Rust (`wgpu` Vulkan / Rayon CPU) and Python (`0 MB VRAM`).
+
+GraphAxis v1.7.0 gives any LLM (Ollama, llama.cpp, Claude Desktop, OpenAI-compatible clients, n8n, or MCP agents) deterministic drawing, 3D PBR SDF raymarching, structured spatial understanding, and sub-pixel non-destructive photo editing without heavy diffusion models, SAM, or GroundingDINO.
+
+## Key Capabilities
+- **Deterministic Vector & 3D Graphics (`0 MB VRAM`):** Cartesian `[-1, 1]` Intermediate Representation (`.gax`) compiled to RGB, Depth, Normals, and Masks simultaneously via Vulkan (`wgpu`) or CPU SIMD (`Rayon`).
+- **Zero-SAM / Zero-GroundingDINO Non-Destructive Editing (`v1.7.0`):** Pure-Rust O(N) 3-channel RGB Color Guided Filter (He et al.), full-resolution minimax geodesic-barrier Dijkstra (`point_prompt`), morphological opening, 2-sided stitching-trench glare completion, and Shafer dichromatic clearcoat OKLCH recoloring with `untouched_preserved_ratio=1.0` (`PSNR=100 dB`).
+- **3D PBR SDF Raymarching & BVH Meshes:** Procedural daylight sky/grass, pillowed geometry, distance-gated DoF, Radiance Cascades GI, and `.glb`/`.obj` BVH rendering.
+- **Reality Cascade (Paths A -> D):** Escalates deterministically from pure vector/SDF (Path A), 3D raymarch/BVH (Path B), Qdrant 2DGS Visual Atoms (Path C), to optional lightweight micro-refiners guided by exact Depth + Normals + Masks (Path D).
+- **Drop-In Integrations:** Native MCP server (`graphaxis mcp`), OpenAI-compatible API (`/v1/images/generations` and `/v1/images/edits`), SSE live Web Studio, and Qdrant Graph-RAG memory.
+
+## Verified Benchmarks
+- **512x512 Render (Vulkan GPU):** `3.88 ms` (`~50 MB RAM`, `0 MB VRAM` diffusion overhead)
+- **512x512 Render (CPU SIMD):** `~18 ms`
+- **768x768 7-Pentagon Guided Recolor:** `275.2 ms`, `0 VRAM`, `untouched_preserved_ratio=1.0`, `PSNR=100.0 dB`
+- **768x768 1-Click Full-Res Dijkstra Recolor:** `191.2 ms`, `0 VRAM`, `untouched_preserved_ratio=1.0`, `PSNR=100.0 dB`
+- **768x768 3D PBR Soccer Ball (`studio_max`):** `451.9 ms`, `0 VRAM`, `0 warnings`
+
+## Quickstart
+- Prebuilt wheels (no Rust toolchain required): Download `cp310-abi3` wheel for Linux (`x86_64`/`aarch64`), macOS (`arm64`), or Windows (`x64`) from [Releases](https://github.com/leuyim/graphaxis/releases/latest) and run `pip install graphaxis-*.whl`.
+- MCP Server: `graphaxis mcp`
+- OpenAI-compatible Server: `graphaxis serve --port 8080`
+- Python Non-Destructive Edit: `HybridImageEditor(rgba).apply([EditOp.from_dict({"op": "recolor", "query": "paneles negros del balon", "color": "#d91e2a"})])`
+
+## Links
+- [GitHub Repository](https://github.com/leuyim/graphaxis): Source code (MIT License)
+- [Latest Release (v1.7.0)](https://github.com/leuyim/graphaxis/releases/latest): Prebuilt multi-platform wheels and release notes
+- [Project Landing Page](https://leuyim.github.io/graphaxis/): Interactive gallery, benchmarks, and FAQ
+- [Developer Hub (`@leuyim` / Dim Works)](https://leuyim.github.io/): All flagship open-source repositories
+- [Full Hub LLM Context](https://leuyim.github.io/llms-full.txt): Consolidated specs for GraphAxis, iFmup, cockpit-media-browser, and Dim-Works-Kernel
+- [Dim Works Website](https://www.dimworks.org): Author organization
