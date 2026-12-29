@@ -11,6 +11,7 @@ pub mod primitives;
 pub mod radiance;
 pub mod raymarch3d;
 pub mod splat2d;
+pub mod vision;
 
 pub use gpu_backend::{probe_gpu_devices, GpuAdapterInfo};
 pub use ir::SceneGraph;

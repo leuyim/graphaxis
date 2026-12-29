@@ -41,7 +41,7 @@ def _rgba_to_b64(arr: np.ndarray) -> str:
 
 
 def test_version_is_1_0_0() -> None:
-    assert graphaxis.__version__ == "1.6.0"
+    assert graphaxis.__version__ == "1.7.0"
 
 
 def test_fit_render_recolor_and_composite_2dgs() -> None:

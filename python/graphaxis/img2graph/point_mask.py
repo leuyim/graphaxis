@@ -406,6 +406,7 @@ class PointMaskResult:
     mean_hex: str
     color_name: str
     mask_ms: float
+    alpha_matte: Optional[np.ndarray] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -441,43 +442,82 @@ def segment_by_points(
     edge_weight: float = 2.6,
     work_dim: int = 192,
 ) -> PointMaskResult:
-    """Zero-VRAM SAM-style point prompt segmentation using edge-aware OKLab Dijkstra."""
+    """Zero-VRAM SAM-style point prompt segmentation using native Rust full-res minimax Dijkstra + RGB guided filter."""
     t0 = time.perf_counter()
     arr = _ensure_rgba_u8(rgba)
     h, w = arr.shape[:2]
-    scale = min(1.0, float(max(32, min(256, int(work_dim)))) / float(max(h, w)))
-    wh = max(16, int(round(h * scale)))
-    ww = max(16, int(round(w * scale)))
-    small_rgb = np.asarray(
-        Image.fromarray(arr[..., :3], mode="RGB").resize((ww, wh), Image.Resampling.BILINEAR),
-        dtype=np.uint8,
-    )
-    lab = _oklab_from_rgb_u8(small_rgb)
-    grad = _edge_magnitude(lab[..., 0])
-
-    pos_seeds = _normalize_seed_points(points, w, h, ww, wh)
     thr = float(threshold) if math.isfinite(float(threshold)) else 0.28
     thr = max(0.05, min(1.0, thr))
     ew = max(0.0, min(10.0, float(edge_weight)))
-    max_cost = max(0.08, thr) * 2.2
+    alpha_matte: Optional[np.ndarray] = None
+    mask_full: Optional[np.ndarray] = None
 
-    dist_pos = _run_edge_dijkstra(lab, grad, pos_seeds, max_cost=max_cost, edge_weight=ew)
-    mask_small = dist_pos <= max_cost
+    # Validate & extract float pairs
+    def _clean_pts(raw_pts: Optional[list[list[float]]]) -> list[tuple[float, float]]:
+        if not raw_pts:
+            return []
+        if len(raw_pts) > 32:
+            raise ValueError("At most 32 seed points are allowed.")
+        out: list[tuple[float, float]] = []
+        for item in raw_pts:
+            if not isinstance(item, (list, tuple)) or len(item) < 2:
+                raise ValueError(f"Invalid point coordinate: {item!r}")
+            fx, fy = float(item[0]), float(item[1])
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                raise ValueError(f"Non-finite point coordinate: {item!r}")
+            out.append((fx, fy))
+        return out
 
-    if negative_points:
-        neg_seeds = _normalize_seed_points(negative_points, w, h, ww, wh)
-        dist_neg = _run_edge_dijkstra(lab, grad, neg_seeds, max_cost=max_cost * 1.5, edge_weight=ew)
-        mask_small = mask_small & (dist_pos < dist_neg)
+    pos_clean = _clean_pts(points)
+    if not pos_clean:
+        raise ValueError("points must be a non-empty list of [x, y] coordinates.")
+    neg_clean = _clean_pts(negative_points)
 
-    # Fill tiny enclosed specular holes without expanding past detected borders
-    if np.any(mask_small):
-        mask_small = _fill_interior_holes(mask_small)
+    # Fast native Rust path (full native resolution up to 1024px + sub-pixel RGB Color Guided Filter!)
+    if max(w, h) <= 1024:
+        try:
+            from .. import _native
+            rgb_bytes = np.ascontiguousarray(arr[..., :3], dtype=np.uint8).tobytes()
+            raw_res = _native.point_segment_native(
+                rgb_bytes, w, h, pos_clean, neg_clean, threshold=thr, edge_weight=min(ew, 1.5)
+            )
+            mask_full = (np.frombuffer(raw_res["mask"], dtype=np.uint8).reshape((h, w)) != 0).copy()
+            alpha_matte = np.frombuffer(raw_res["alpha"], dtype=np.float32).reshape((h, w)).copy()
+        except Exception:
+            mask_full = None
+            alpha_matte = None
 
-    # Upsample smooth anti-aliased binary mask back to original resolution (eliminates diagonal stair-stepping)
-    mask_full = np.asarray(
-        Image.fromarray(mask_small.astype(np.uint8) * 255, mode="L").resize((w, h), Image.Resampling.BILINEAR),
-        dtype=np.uint8,
-    ) > 110
+    if mask_full is None:
+        scale = min(1.0, float(max(32, min(256, int(work_dim)))) / float(max(h, w)))
+        wh = max(16, int(round(h * scale)))
+        ww = max(16, int(round(w * scale)))
+        small_rgb = np.asarray(
+            Image.fromarray(arr[..., :3], mode="RGB").resize((ww, wh), Image.Resampling.BILINEAR),
+            dtype=np.uint8,
+        )
+        lab = _oklab_from_rgb_u8(small_rgb)
+        grad = _edge_magnitude(lab[..., 0])
+
+        pos_seeds = _normalize_seed_points(points, w, h, ww, wh)
+        max_cost = max(0.08, thr) * 2.2
+
+        dist_pos = _run_edge_dijkstra(lab, grad, pos_seeds, max_cost=max_cost, edge_weight=ew)
+        mask_small = dist_pos <= max_cost
+
+        if negative_points:
+            neg_seeds = _normalize_seed_points(negative_points, w, h, ww, wh)
+            dist_neg = _run_edge_dijkstra(lab, grad, neg_seeds, max_cost=max_cost * 1.5, edge_weight=ew)
+            mask_small = mask_small & (dist_pos < dist_neg)
+
+        # Fill tiny enclosed specular holes without expanding past detected borders
+        if np.any(mask_small):
+            mask_small = _fill_interior_holes(mask_small)
+
+        # Upsample smooth anti-aliased binary mask back to original resolution (eliminates diagonal stair-stepping)
+        mask_full = np.asarray(
+            Image.fromarray(mask_small.astype(np.uint8) * 255, mode="L").resize((w, h), Image.Resampling.BILINEAR),
+            dtype=np.uint8,
+        ) > 110
 
     if roi_box is not None and len(roi_box) == 4:
         x1, y1, x2, y2 = [float(v) for v in roi_box]
@@ -494,6 +534,8 @@ def segment_by_points(
         if ix1 > ix0 and iy1 > iy0:
             clip_m[iy0:iy1, ix0:ix1] = True
         mask_full = mask_full & clip_m
+        if alpha_matte is not None:
+            alpha_matte = np.where(clip_m, alpha_matte, 0.0)
 
     cnt = int(np.sum(mask_full))
     total_px = float(max(w * h, 1))
@@ -550,4 +592,5 @@ def segment_by_points(
         mean_hex=mean_hex,
         color_name=cname,
         mask_ms=ms,
+        alpha_matte=alpha_matte,
     )

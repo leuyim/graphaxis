@@ -1,5 +1,6 @@
 use graphaxis_core::mesh3d::{render_mesh3d, MeshCameraCfg, MeshMatCfg};
 use graphaxis_core::splat2d::{fit_2dgs, render_2dgs, Gaussian2D};
+use graphaxis_core::vision::{point_segment_fullres, refine_dark_panels_fullres, rgb_guided_filter};
 use graphaxis_core::{probe_gpu_devices, render_scene_auto, SceneGraph};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -170,6 +171,74 @@ fn render_mesh3d_native<'py>(
     Ok(d)
 }
 
+#[pyfunction]
+#[pyo3(signature = (rgb, alpha_f32, width, height, radius=3, eps=1.5e-4))]
+fn guided_filter_native<'py>(
+    py: Python<'py>,
+    rgb: &[u8],
+    alpha_f32: &[u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    eps: f32,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let n = width * height;
+    if alpha_f32.len() != n * 4 {
+        return Err(PyValueError::new_err("alpha_f32 byte length must equal width*height*4"));
+    }
+    let mut p = Vec::with_capacity(n);
+    for chunk in alpha_f32.chunks_exact(4) {
+        p.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    let out = rgb_guided_filter(rgb, &p, width, height, radius, eps)
+        .map_err(PyValueError::new_err)?;
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(out.as_ptr() as *const u8, out.len() * std::mem::size_of::<f32>())
+    };
+    Ok(PyBytes::new(py, bytes))
+}
+
+#[pyfunction]
+#[pyo3(signature = (rgb, width, height, pos_pts, neg_pts, threshold=0.28, edge_weight=1.4))]
+fn point_segment_native<'py>(
+    py: Python<'py>,
+    rgb: &[u8],
+    width: usize,
+    height: usize,
+    pos_pts: Vec<(f32, f32)>,
+    neg_pts: Vec<(f32, f32)>,
+    threshold: f32,
+    edge_weight: f32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (mask, alpha) = point_segment_fullres(rgb, width, height, &pos_pts, &neg_pts, threshold, edge_weight)
+        .map_err(PyValueError::new_err)?;
+    let alpha_bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(alpha.as_ptr() as *const u8, alpha.len() * std::mem::size_of::<f32>())
+    };
+    let d = PyDict::new(py);
+    d.set_item("mask", PyBytes::new(py, &mask))?;
+    d.set_item("alpha", PyBytes::new(py, alpha_bytes))?;
+    Ok(d)
+}
+
+#[pyfunction]
+fn refine_dark_panels_native<'py>(
+    py: Python<'py>,
+    rgb: &[u8],
+    core_mask: &[u8],
+    roi_mask: &[u8],
+    exclude_mask: &[u8],
+    width: usize,
+    height: usize,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let alpha = refine_dark_panels_fullres(rgb, core_mask, roi_mask, exclude_mask, width, height)
+        .map_err(PyValueError::new_err)?;
+    let bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(alpha.as_ptr() as *const u8, alpha.len() * std::mem::size_of::<f32>())
+    };
+    Ok(PyBytes::new(py, bytes))
+}
+
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_scene, m)?)?;
@@ -177,5 +246,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_2dgs_native, m)?)?;
     m.add_function(wrap_pyfunction!(fit_2dgs_native, m)?)?;
     m.add_function(wrap_pyfunction!(render_mesh3d_native, m)?)?;
+    m.add_function(wrap_pyfunction!(guided_filter_native, m)?)?;
+    m.add_function(wrap_pyfunction!(point_segment_native, m)?)?;
+    m.add_function(wrap_pyfunction!(refine_dark_panels_native, m)?)?;
     Ok(())
 }

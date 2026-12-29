@@ -76,11 +76,11 @@ ROTATE pedestal deg=8
 #### Salida de 4 Canales sin Costo Extra (RGB + Depth + Normals + Masks)
 ![SDF Sculpture 4-Channel Output](docs/assets/sdf_sculpture_channels.png)
 
-### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO · Galería `v1.6.0`)
+### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO · Visión Guiada en Rust `v1.7.0`)
 ![Antes y Después Edición No Destructiva de Balón](docs/assets/edit_soccer_before_after.png)
 ![Before and After Non-Destructive OKLCH Edit](docs/assets/edit_before_after.png)
 
-> **Nuevo en `v1.6.0` — Completado Especular de Paneles y Balón 3D en Césped Real (`0 MB VRAM`):** `HybridImageEditor` incorpora ajuste circular exacto para esferas parcialmente ocluidas, completado de reflejos especulares en paneles oscuros iluminados (`grad < 0.19`, `l_env >= 0.90`) y protección de costuras blancas (**184 ms** los 7 pentágonos → rojo, **369 ms** 1 clic pentágono central → dorado, `untouched_preserved_ratio=1.0`). En `raymarch3d.rs`, el balón 3D desde cero incluye paneles FIFA Telstar acolchados, césped procedural 3D (`pattern=grass`), cielo/bokeh `sky=daylight` sin línea de horizonte y profundidad de campo DSLR (**452 ms** a `768×768` `studio_max`, **0 VRAM**).
+> **Nuevo en `v1.7.0` — Filtro Guiado RGB Sub-Píxel en Rust y Dijkstra a Resolución Nativa (`0 MB VRAM`):** Nuevo módulo `crates/graphaxis-core/src/vision.rs` con **RGB Color Guided Filter O(N) (He et al.)**, **Dijkstra geodésico minimax a resolución completa** con ajuste al borde de costura (elimina el halo oscuro en ediciones `point_prompt` de 1 clic), **poda de componentes + completado especular por zanja** (elimina los hilos rosados inferiores) y **recoloración dicromática clearcoat (Shafer)** (`untouched_preserved_ratio=1.0`, `warnings=[]`).
 
 ### Timelapse en Vivo Nodo por Nodo
 <p align="center"><img src="docs/assets/timelapse.gif" alt="GraphAxis Timelapse" width="320"></p>

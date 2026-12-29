@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 from .config import GraphAxisConfig, QualityPreset, list_presets, normalize_quality
 from .ir.healer import heal_scene

@@ -1,4 +1,4 @@
-"""Regression tests for GraphAxis v1.6.0:
+"""Regression tests for GraphAxis v1.7.0:
 - Daylight sky + procedural 3D grass pitch + FIFA Telstar pillowed soccer ball (0 warnings)
 - Specular highlight completion inside sunlit black panels without bleeding onto white hexagons or grass
 """
@@ -21,7 +21,7 @@ from graphaxis.ir.schema import VALID_PATTERNS, VALID_SKIES
 
 
 def test_v160_version_and_ir_allowlists() -> None:
-    assert graphaxis.__version__ == "1.6.0"
+    assert graphaxis.__version__ == "1.7.0"
     assert "daylight" in VALID_SKIES and "stadium" in VALID_SKIES
     assert "grass" in VALID_PATTERNS and "turf" in VALID_PATTERNS
 
