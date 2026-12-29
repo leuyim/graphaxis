@@ -78,10 +78,11 @@ ROTATE pedestal deg=8
 #### Rendered 4-Channel Output (Zero Extra Cost: RGB + Depth + Normals + Masks)
 ![SDF Sculpture 4-Channel Output](docs/assets/sdf_sculpture_channels.png)
 
-### Non-Destructive Hybrid Editing (Zero SAM / Zero GroundingDINO · `v1.5.0` Multi-Object & Point Masking)
+### Non-Destructive Hybrid Editing (Zero SAM / Zero GroundingDINO · `v1.6.0` Showcases)
+![Before and After Non-Destructive Soccer Ball Edit](docs/assets/edit_soccer_before_after.png)
 ![Before and After Non-Destructive OKLCH Edit](docs/assets/edit_before_after.png)
 
-> **New in `v1.5.0` — Interactive Point/Polygon Masking & Multi-Instance `objects[]` (0 MB VRAM):** `analyze_image()` (`understand`) now detects separated multi-instance **`objects[]`** with simplified Moore-neighbor + RDP **`polygon_norm`** contours, per-object `color_sublayers`, and `edit_targets`, while `segment_by_points()` (`POST /v1/graph/segment_point` & MCP `understand_image(points=...)`) and `EditOp` **`point_prompt` / `negative_points` / `roi_polygon`** deliver SAM-style edge-aware OKLab Dijkstra masking without PyTorch or GPU memory.
+> **New in `v1.6.0` — Specular Panel Completion & Daylight 3D Soccer Showcase (`0 MB VRAM`):** Upgraded `HybridImageEditor` with true circular sphere fitting, sunlit glossy specular highlight completion (`grad < 0.19`, `l_env >= 0.90`), and white stitching seam guards (**184 ms** all 7 pentagons → red, **369 ms** 1-click center pentagon → gold, `untouched_preserved_ratio=1.0`). Upgraded pure-Rust `raymarch3d.rs` with FIFA Telstar pillowed icosahedral panels, procedural 3D grass pitch (`pattern=grass`), seamless `sky=daylight` bokeh backdrop, and distance-gated DSLR depth-of-field (**452 ms** at `768×768` `studio_max`, **0 VRAM**).
 
 ### Live Node-by-Node Streaming Timelapse
 <p align="center"><img src="docs/assets/timelapse.gif" alt="GraphAxis Timelapse" width="320"></p>

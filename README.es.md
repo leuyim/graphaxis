@@ -76,10 +76,11 @@ ROTATE pedestal deg=8
 #### Salida de 4 Canales sin Costo Extra (RGB + Depth + Normals + Masks)
 ![SDF Sculpture 4-Channel Output](docs/assets/sdf_sculpture_channels.png)
 
-### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO · Multi-Objeto y Punto Interactivo `v1.5.0`)
+### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO · Galería `v1.6.0`)
+![Antes y Después Edición No Destructiva de Balón](docs/assets/edit_soccer_before_after.png)
 ![Before and After Non-Destructive OKLCH Edit](docs/assets/edit_before_after.png)
 
-> **Nuevo en `v1.5.0` — Máscaras por Punto/Polígono estilo SAM y Multi-Instancia `objects[]` (0 MB VRAM):** `analyze_image()` (`understand`) ahora detecta instancias separadas **`objects[]`** con contornos simplificados **`polygon_norm`** (Moore-neighbor + RDP), `color_sublayers` por objeto y `edit_targets`, mientras que `segment_by_points()` (`POST /v1/graph/segment_point` y MCP `understand_image(points=...)`) y `EditOp` **`point_prompt` / `negative_points` / `roi_polygon`** permiten segmentación edge-aware en OKLab con Dijkstra sin PyTorch ni VRAM.
+> **Nuevo en `v1.6.0` — Completado Especular de Paneles y Balón 3D en Césped Real (`0 MB VRAM`):** `HybridImageEditor` incorpora ajuste circular exacto para esferas parcialmente ocluidas, completado de reflejos especulares en paneles oscuros iluminados (`grad < 0.19`, `l_env >= 0.90`) y protección de costuras blancas (**184 ms** los 7 pentágonos → rojo, **369 ms** 1 clic pentágono central → dorado, `untouched_preserved_ratio=1.0`). En `raymarch3d.rs`, el balón 3D desde cero incluye paneles FIFA Telstar acolchados, césped procedural 3D (`pattern=grass`), cielo/bokeh `sky=daylight` sin línea de horizonte y profundidad de campo DSLR (**452 ms** a `768×768` `studio_max`, **0 VRAM**).
 
 ### Timelapse en Vivo Nodo por Nodo
 <p align="center"><img src="docs/assets/timelapse.gif" alt="GraphAxis Timelapse" width="320"></p>

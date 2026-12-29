@@ -124,7 +124,7 @@ N c1 z=0.5 type=sdf_circle r=0.4 fill=#38bdf8 mat=0 blend=screen
     assert abs(sc2.materials[0].bump - 0.5) < 1e-4
     assert abs(sc2.materials[0].tex_scale - 12.0) < 1e-4
     assert sc2.nodes[0].blend == "screen"
-    assert graphaxis.__version__ == "1.5.1"
+    assert graphaxis.__version__ == "1.6.0"
 
 
 def test_studio_cinema_expert_pack_renders_cleanly():

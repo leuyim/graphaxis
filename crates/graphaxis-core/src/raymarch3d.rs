@@ -150,42 +150,87 @@ fn icosahedron_dirs() -> [V3; 12] {
     ]
 }
 
-/// Returns `(is_pentagon_blend, seam_groove_0_to_1)` on the unit sphere normal `dir`.
-/// Uses the exact angular margin to the nearest icosahedron Voronoi bisector so the
-/// black panels are crisp flat-sided regular PENTAGONS (classic Telstar football).
+/// Returns `(is_pentagon_blend, seam_groove_0_to_1, pillow_bulge_0_to_1)` on the unit sphere normal `dir`.
+/// Uses the exact angular margin to the nearest icosahedron Voronoi bisector calibrated for the
+/// equal-edge-length FIFA truncated icosahedron (12 regular black pentagons + 20 regular white hexagons)
+/// with realistic cushion pillowing and stitched seam grooves.
 #[inline]
-fn eval_soccer_sphere(dir: V3, ico: &[V3; 12]) -> (f32, f32) {
-    let mut best_i = 0usize;
+fn eval_soccer_sphere(dir: V3, ico: &[V3; 12]) -> (f32, f32, f32) {
     let mut best1 = -2.0f32;
     let mut best2 = -2.0f32;
-    for (i, v) in ico.iter().enumerate() {
+    for v in ico.iter() {
         let d = dir.dot(*v);
         if d > best1 {
             best2 = best1;
             best1 = d;
-            best_i = i;
         } else if d > best2 {
             best2 = d;
         }
     }
-    let v0 = ico[best_i];
-    // For the nearest vertex, its Voronoi cell is a regular spherical pentagon bounded by
-    // the 5 neighboring vertices where dot(v0, vn) ≈ 0.4472.
-    // Distance to the pentagon's flat edges scales directly with (d_best - d_second).
     let margin = (best1 - best2).max(0.0);
-    // Exact pentagon vs hexagon split using the 5-neighbor bisector band:
-    // margin > pent_band => inner black pentagon; margin near pent_band => pentagon stitch;
-    // margin near 0.0 => hexagon-hexagon stitch.
-    let pent_band = 0.165f32;
-    let pent_blend = smoothstep_f(pent_band - 0.008, pent_band + 0.008, margin);
-    let pent_seam = 1.0 - smoothstep_f(0.004, 0.014, (margin - pent_band).abs());
+    // Classic FIFA Telstar balance: regular black pentagons framed by wide plush white hexagons
+    let pent_band = 0.268f32;
+    let pent_blend = smoothstep_f(pent_band - 0.006, pent_band + 0.006, margin);
+    let pent_edge_d = (margin - pent_band).abs();
+    let pent_seam = 1.0 - smoothstep_f(0.0025, 0.0095, pent_edge_d);
     let hex_seam = if margin < pent_band {
-        1.0 - smoothstep_f(0.004, 0.016, margin)
+        1.0 - smoothstep_f(0.0025, 0.010, margin)
     } else {
         0.0
     };
-    let _ = v0;
-    (pent_blend, pent_seam.max(hex_seam))
+    let seam = pent_seam.max(hex_seam);
+    let seam_d = if margin < pent_band {
+        pent_edge_d.min(margin)
+    } else {
+        pent_edge_d
+    };
+    let pillow = smoothstep_f(0.0, 0.036, seam_d);
+    (pent_blend, seam, pillow)
+}
+
+#[inline]
+fn hash21_f(x: f32, y: f32) -> f32 {
+    let n = (x * 127.1 + y * 311.7).sin() * 43_758.547;
+    n - n.floor()
+}
+
+/// Fast deterministic procedural grass blade field for outdoor pitch rendering.
+/// Returns `(height_01, tip_01, patch_var_01)`.
+#[inline]
+fn eval_grass_field(x: f32, z: f32, seed: f32) -> (f32, f32, f32) {
+    // Organic field mottling (sunlit vs shaded turf patches)
+    let p1 = (x * 0.95 + seed * 0.13).sin() * (z * 0.90 - seed * 0.07).cos();
+    let p2 = (x * 2.1 - z * 1.6 + seed * 0.31).sin() * 0.5;
+    let patch = (0.5 + 0.34 * p1 + 0.16 * p2).clamp(0.0, 1.0);
+
+    // Layer 1: dense slender sunlit grass blades
+    let wx1 = x * 46.0 + (z * 11.0).sin() * 1.4;
+    let wz1 = z * 42.0 + (x * 9.0).cos() * 1.2;
+    let gx1 = wx1.floor();
+    let gz1 = wz1.floor();
+    let fx1 = wx1 - gx1;
+    let fz1 = wz1 - gz1;
+    let h1 = hash21_f(gx1 + seed, gz1 - seed);
+    let lean1 = (h1 - 0.5) * 0.9;
+    let d1 = ((fx1 - 0.5 - lean1 * (fz1 - 0.5)).abs() * 3.1).clamp(0.0, 1.0);
+    let b1 = (1.0 - d1).powf(1.5) * (0.35 + 0.65 * h1);
+
+    // Layer 2: cross-angled mid tufts for natural layered turf texture
+    let rx = (x * 0.78 + z * 0.62) * 29.0 + (z * 7.5).sin() * 0.9;
+    let rz = (-x * 0.62 + z * 0.78) * 27.0 + (x * 6.5).cos() * 0.9;
+    let gx2 = rx.floor();
+    let gz2 = rz.floor();
+    let fx2 = rx - gx2;
+    let fz2 = rz - gz2;
+    let h2 = hash21_f(gx2 * 1.3 + 7.1 + seed, gz2 * 1.7 + 3.3);
+    let d2 = ((fx2 - 0.5).abs() * 3.2 + (fz2 - 0.5).abs() * 0.85).clamp(0.0, 1.0);
+    let b2 = (1.0 - d2).powf(1.4) * (0.30 + 0.70 * h2);
+
+    // Layer 3: fine micro-stipple to break up any geometric regularity
+    let h3 = hash21_f((x * 84.0).floor() + seed * 0.5, (z * 84.0).floor() - seed * 0.5);
+    let height = (b1 * 0.56 + b2 * 0.48 + h3 * 0.14).clamp(0.0, 1.0);
+    let tip = (height * (0.50 + 0.50 * patch) + (h1 * 0.22 - 0.10)).clamp(0.0, 1.0);
+    (height, tip, patch)
 }
 
 #[inline]
@@ -193,10 +238,10 @@ fn eval_prim_local(n: &Node3D, lp: V3, ico: &[V3; 12]) -> f32 {
     let d_raw = match n.kind.as_str() {
         "sdf3d_sphere" => {
             let mut d = lp.len() - n.p[0];
-            if n.pattern_id == 1 && d.abs() < 0.06 {
+            if n.pattern_id == 1 && d.abs() < 0.075 {
                 let dir = lp.norm();
-                let (_, seam) = eval_soccer_sphere(dir, ico);
-                d += seam * 0.011;
+                let (_, seam, pillow) = eval_soccer_sphere(dir, ico);
+                d = d - pillow * 0.008 + seam * 0.007;
             }
             d
         }
@@ -260,7 +305,16 @@ fn eval_prim_local(n: &Node3D, lp: V3, ico: &[V3; 12]) -> f32 {
         "sdf3d_plane" => {
             let ny = n.p[0];
             let offset = n.p[1];
-            lp.y * ny - offset
+            let mut d = lp.y * ny - offset;
+            if n.pattern_id == 5 && d.abs() < 0.14 {
+                let r = (lp.x * lp.x + lp.z * lp.z).sqrt();
+                let fade = (1.0 - smoothstep_f(1.6, 4.4, r)).clamp(0.0, 1.0);
+                if fade > 0.01 {
+                    let (gh, _, _) = eval_grass_field(lp.x, lp.z, n.p[2]);
+                    d -= gh * 0.024 * fade;
+                }
+            }
+            d
         }
         _ => 1e5,
     };
@@ -385,6 +439,23 @@ fn sample_sky_ibl(rd: V3, sky: &str, bg: [f32; 3]) -> V3 {
             let base = V3::new(0.02, 0.04, 0.09).mul(1.0 - t).add(V3::new(0.01, 0.02, 0.04).mul(t));
             let moon = rd.dot(V3::new(0.45, 0.62, -0.64).norm()).max(0.0).powf(32.0);
             base.add(V3::new(0.85, 1.0, 1.3).mul(moon * 1.1))
+        }
+        "daylight" | "stadium" | "meadow" => {
+            // Seamless warm sunlit green bokeh backdrop matching the outdoor turf (zero hard horizon line)
+            let t_s = ((up + 0.18) / 1.18).clamp(0.0, 1.0);
+            let low = V3::new(0.11, 0.17, 0.045);
+            let mid = V3::new(0.24, 0.30, 0.105);
+            let high = V3::new(0.38, 0.42, 0.17);
+            let mut col = if t_s < 0.48 {
+                let k = t_s / 0.48;
+                low.mul(1.0 - k).add(mid.mul(k))
+            } else {
+                let k = (t_s - 0.48) / 0.52;
+                mid.mul(1.0 - k).add(high.mul(k))
+            };
+            let sun = rd.dot(V3::new(-0.48, 0.58, 0.66).norm()).max(0.0);
+            col = col.add(V3::new(1.15, 1.02, 0.65).mul(sun.powf(18.0) * 0.45));
+            col
         }
         "none" => V3::new(bg[0], bg[1], bg[2]),
         _ => {
@@ -548,6 +619,7 @@ fn build_nodes_3d(scene: &SceneGraph) -> Vec<Node3D> {
             "sdf3d_plane" => {
                 p[0] = pf32(n, "ny", 1.0);
                 p[1] = pf32(n, "offset", pos.y);
+                p[2] = scene.meta.seed as f32;
                 // Keep plane anchored at origin so offset is exact world height
             }
             _ => {}
@@ -587,6 +659,7 @@ fn build_nodes_3d(scene: &SceneGraph) -> Vec<Node3D> {
             "checker" => 2,
             "stripes" => 3,
             "grid" => 4,
+            "grass" | "turf" | "meadow" => 5,
             _ => 0,
         };
 
@@ -702,12 +775,33 @@ pub fn render_3d(
 
         // 3D Surface Patterns
         if node.pattern_id == 1 {
-            // Soccer ball icosahedron pentagons + stitched grooves
+            // FIFA truncated icosahedron pentagons + pillowed leather panels + crisp stitching
             let dir = lp.norm();
-            let (pent_b, seam) = eval_soccer_sphere(dir, &ico);
+            let (pent_b, seam, _) = eval_soccer_sphere(dir, &ico);
             albedo = albedo.mul(1.0 - pent_b).add(c2.mul(pent_b));
-            albedo = albedo.mul(1.0 - seam * 0.72);
-            rough = (rough + seam * 0.25 - pent_b * 0.06).clamp(0.06, 1.0);
+            albedo = albedo.mul(1.0 - seam * 0.80);
+            let white_r = (rough + 0.06).clamp(0.26, 0.58);
+            let black_r = (rough - 0.04).clamp(0.22, 0.40);
+            rough = (white_r * (1.0 - pent_b) + black_r * pent_b + seam * 0.28).clamp(0.10, 1.0);
+        } else if node.pattern_id == 5 {
+            // Rich sunlit outdoor grass field (deep soil roots -> emerald turf -> golden-green tips)
+            let (gh, tip, patch) = eval_grass_field(lp.x, lp.z, seed);
+            let root = V3::new(0.012, 0.036, 0.006);
+            let lush = albedo;
+            let sunlit_tip = V3::new(
+                (c2.x * 1.18).clamp(0.0, 1.0),
+                (c2.y * 1.14).clamp(0.0, 1.0),
+                (c2.z * 0.82).clamp(0.0, 1.0),
+            );
+            let mid = root.mul(1.0 - gh).add(lush.mul(gh));
+            albedo = mid.mul(1.0 - tip * 0.58).add(sunlit_tip.mul(tip * 0.58));
+            albedo = albedo.mul(0.76 + 0.36 * patch).clamp01();
+            rough = (0.68 + (1.0 - tip) * 0.22).clamp(0.46, 0.96);
+            // Subtle grass blade micro-normal perturbation
+            let eps = 0.010f32;
+            let (hx, _, _) = eval_grass_field(lp.x + eps, lp.z, seed);
+            let (hz, _, _) = eval_grass_field(lp.x, lp.z + eps, seed);
+            n = n.sub(V3::new((hx - gh) * 0.95, 0.0, (hz - gh) * 0.95)).norm();
         } else if node.pattern_id == 2 {
             let ck = ((lp.x * 2.5).floor() as i32 + (lp.z * 2.5).floor() as i32 + (lp.y * 2.5).floor() as i32) & 1;
             if ck != 0 {
@@ -979,7 +1073,12 @@ pub fn render_3d(
                 if let Some((hp, hidx)) = hit {
                     let (mut col, nrm) = shade_surface(hp, hidx, rd, true);
                     // Smooth distance fog into sky so ground planes blend seamlessly to horizon
-                    let fog_t = smoothstep_f(5.5, 22.0, t);
+                    let (fog_s, fog_e) = if matches!(sky.as_str(), "daylight" | "stadium" | "meadow") {
+                        (3.6, 11.5)
+                    } else {
+                        (5.5, 22.0)
+                    };
+                    let fog_t = smoothstep_f(fog_s, fog_e, t);
                     let sky_c = sample_sky_ibl(rd, &sky, [bg[0], bg[1], bg[2]]);
                     col = col.mul(1.0 - fog_t).add(sky_c.mul(fog_t));
 
@@ -1020,6 +1119,98 @@ pub fn render_3d(
             }
         }
         masks.extend_from_slice(&rm);
+    }
+
+    // Fast deterministic distance-gated DSLR bokeh for outdoor daylight/stadium scenes
+    // Keeps the hero object & foreground grass 100% razor sharp while softening far turf smoothly.
+    if matches!(sky.as_str(), "daylight" | "stadium" | "meadow") && w >= 64 && h >= 64 {
+        let focal_dist = ro.sub(look).len().max(0.5);
+        let focal_d_norm = (1.0 - (focal_dist / t_max).clamp(0.0, 1.0)).clamp(0.01, 1.0);
+        let far_thresh = (focal_d_norm - 0.022).max(0.05);
+        let max_rad = ((w.min(h) as f32) * 0.022).round().clamp(5.0, 17.0) as isize;
+        let blur_h: Vec<[f32; 3]> = (0..h)
+            .into_par_iter()
+            .flat_map(|py| {
+                let mut row = vec![[0.0f32; 3]; w];
+                for px in 0..w {
+                    let idx = py * w + px;
+                    let dp = depth[idx];
+                    if dp >= far_thresh || dp <= 0.0 {
+                        row[px] = hdr_rgb[idx];
+                        continue;
+                    }
+                    let coc = smoothstep_f(far_thresh, (far_thresh - 0.16).max(0.01), dp);
+                    let rad = (coc * max_rad as f32).round() as isize;
+                    if rad <= 0 {
+                        row[px] = hdr_rgb[idx];
+                        continue;
+                    }
+                    let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let step = (rad / 4).max(1);
+                    let mut ox = -rad;
+                    while ox <= rad {
+                        let sx = (px as isize + ox).clamp(0, w as isize - 1) as usize;
+                        let sidx = py * w + sx;
+                        if depth[sidx] < far_thresh {
+                            let c = hdr_rgb[sidx];
+                            sr += c[0];
+                            sg += c[1];
+                            sb += c[2];
+                            sw += 1.0;
+                        }
+                        ox += step;
+                    }
+                    if sw > 0.0 {
+                        row[px] = [sr / sw, sg / sw, sb / sw];
+                    } else {
+                        row[px] = hdr_rgb[idx];
+                    }
+                }
+                row
+            })
+            .collect();
+        let blur_v: Vec<[f32; 3]> = (0..h)
+            .into_par_iter()
+            .flat_map(|py| {
+                let mut row = vec![[0.0f32; 3]; w];
+                for px in 0..w {
+                    let idx = py * w + px;
+                    let dp = depth[idx];
+                    if dp >= far_thresh || dp <= 0.0 {
+                        row[px] = hdr_rgb[idx];
+                        continue;
+                    }
+                    let coc = smoothstep_f(far_thresh, (far_thresh - 0.16).max(0.01), dp);
+                    let rad = (coc * max_rad as f32).round() as isize;
+                    if rad <= 0 {
+                        row[px] = blur_h[idx];
+                        continue;
+                    }
+                    let (mut sr, mut sg, mut sb, mut sw) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                    let step = (rad / 4).max(1);
+                    let mut oy = -rad;
+                    while oy <= rad {
+                        let sy = (py as isize + oy).clamp(0, h as isize - 1) as usize;
+                        let sidx = sy * w + px;
+                        if depth[sidx] < far_thresh {
+                            let c = blur_h[sidx];
+                            sr += c[0];
+                            sg += c[1];
+                            sb += c[2];
+                            sw += 1.0;
+                        }
+                        oy += step;
+                    }
+                    if sw > 0.0 {
+                        row[px] = [sr / sw, sg / sw, sb / sw];
+                    } else {
+                        row[px] = blur_h[idx];
+                    }
+                }
+                row
+            })
+            .collect();
+        hdr_rgb = blur_v;
     }
 
     // Apply Vignette + Film Grain + Cinema HDR Post-FX (default ACES in 3D mode if unspecified)

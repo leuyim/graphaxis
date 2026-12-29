@@ -46,8 +46,8 @@ VALID_BLENDS = {"normal", "multiply", "screen", "overlay", "add", "soft_light"}
 VALID_TEXTURES = {"none", "leather", "metal", "marble", "carbon", "water", "wood", "fabric"}
 VALID_TONEMAPS = {"none", "aces", "reinhard"}
 VALID_MODES = {"2d", "3d"}
-VALID_SKIES = {"studio", "white_studio", "sunset", "cyber", "night", "none"}
-VALID_PATTERNS = {"none", "soccer", "checker", "stripes", "grid"}
+VALID_SKIES = {"studio", "white_studio", "sunset", "cyber", "night", "daylight", "stadium", "meadow", "none"}
+VALID_PATTERNS = {"none", "soccer", "checker", "stripes", "grid", "grass", "turf", "meadow"}
 VALID_QUALITIES = {"ultra_fast", "balanced", "studio_max"}
 
 

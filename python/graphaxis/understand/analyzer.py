@@ -660,14 +660,26 @@ def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
         fg_roi_box = fg_bbox_norm
 
         if shape_hint in ("circular", "elliptical"):
-            # Slight margin (1.035x) so lower edge dark panels are never clipped while staying well inside grass shadow
-            ell_cx_n = round(cx_px / w_denom, 4)
-            ell_cy_n = round(cy_px / h_denom, 4)
-            ell_rx_n = round((rx_px * 1.035) / w_denom, 4)
-            ell_ry_n = round((ry_px * 1.035) / h_denom, 4)
+            if shape_hint == "circular" and ry_px < rx_px * 0.99:
+                # Sphere bottom slightly occluded by grass/ground: fit true circular radius anchored at top edge
+                r_true = max(rx_px, ry_px) * 1.035
+                cy_fit = min(float(h - 1), y1_px + max(rx_px, ry_px) * 1.01)
+                ell_cx_n = round(cx_px / w_denom, 4)
+                ell_cy_n = round(cy_fit / h_denom, 4)
+                ell_rx_n = round(r_true / w_denom, 4)
+                ell_ry_n = round(r_true / h_denom, 4)
+                e_cx, e_cy, e_rx, e_ry = cx_px, cy_fit, r_true, r_true
+            else:
+                # Slight margin (1.035x) so lower edge dark panels are never clipped while staying well inside grass shadow
+                e_cx, e_cy = cx_px, cy_px
+                e_rx, e_ry = rx_px * 1.035, ry_px * 1.035
+                ell_cx_n = round(cx_px / w_denom, 4)
+                ell_cy_n = round(cy_px / h_denom, 4)
+                ell_rx_n = round(e_rx / w_denom, 4)
+                ell_ry_n = round(e_ry / h_denom, 4)
             fg_roi_ellipse = [ell_cx_n, ell_cy_n, ell_rx_n, ell_ry_n]
             yy, xx = np.ogrid[:h, :w]
-            inside_ell = ((xx - cx_px) / max(rx_px * 1.035, 1.0)) ** 2 + ((yy - cy_px) / max(ry_px * 1.035, 1.0)) ** 2 <= 1.0
+            inside_ell = ((xx - e_cx) / max(e_rx, 1.0)) ** 2 + ((yy - e_cy) / max(e_ry, 1.0)) ** 2 <= 1.0
             if bg_is_green:
                 fg_effective_mask = fg_raw_mask | (inside_ell & (~green_px))
             else:

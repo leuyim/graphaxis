@@ -13,7 +13,7 @@ from PIL import Image, ImageFilter
 from ..engine.numpy_backend import parse_color_rgba
 from ..engine.router import GraphAxisEngine
 from ..img2graph.metrics import compute_psnr, oklch_to_rgb_array, rgb_to_oklch_array
-from ..img2graph.point_mask import rasterize_polygon_mask, segment_by_points
+from ..img2graph.point_mask import _edge_magnitude, _fill_interior_holes, rasterize_polygon_mask, segment_by_points
 from ..img2graph.segmenter import SegmentationResult, segment_image, select_regions_by_query
 from ..ir.schema import SceneGraph
 from .inpaint import inpaint_harmonic_patch
@@ -545,6 +545,7 @@ class HybridImageEditor:
                 if roi_m is not None:
                     # Strictly confine feathered edge inside ROI so outside pixels stay 100% bit-identical
                     alpha_m = np.where(roi_m, alpha_m, 0.0)
+                glossy_absorbed = np.zeros((h, w), dtype=bool)
                 if op.source_color:
                     src_rgba = parse_color_rgba(op.source_color, [], (0.3, 0.6, 0.3, 1.0))
                     src_rgb = src_rgba[:3][None, None, :]
@@ -558,6 +559,12 @@ class HybridImageEditor:
                     is_dark_src = False
                     if src_c_ref < 0.065 and src_l_ref < 0.45:
                         is_dark_src = True
+                        # Use crisper feathering on dark panels so white stitching seams stay razor clean
+                        alpha_m = _feather_mask(mask_b, min(op.feather_px, 1.4)) * float(np.clip(op.strength, 0.0, 1.0))
+                        if op.point_prompt:
+                            alpha_m = np.where(mask_b, alpha_m, 0.0)
+                        if roi_m is not None:
+                            alpha_m = np.where(roi_m, alpha_m, 0.0)
                         # Illumination-invariant dark/black matching: when a bright neutral envelope exists
                         # inside the ROI (e.g. white panels on a shaded sphere), normalize L by local white
                         # envelope so sunlit black panels (L~0.60, albedo_rel~0.60) separate cleanly from
@@ -616,10 +623,77 @@ class HybridImageEditor:
                         color_gate = np.where(is_green_shadow | is_warm_bg, 0.0, color_gate)
                         if use_albedo_rel:
                             color_gate = np.where(albedo_rel > 0.70, 0.0, color_gate)
+                            # Strictly guard shaded white lower-rim pixels (never bleed pink onto dim white hexagons)
+                            if op.roi_ellipse is not None:
+                                rim_shade_white = (r_ell_sq > 0.72) & (yy_e > pcy) & (ok_l >= 0.44) & (albedo_rel >= 0.58)
+                                color_gate = np.where(rim_shade_white, 0.0, color_gate)
+                            # Glossy specular highlight completion: bounded edge-gated BFS on 192x192 grid
+                            # strictly inside bright sunlit hemisphere (l_env >= 0.88) so bright sun/sky glare
+                            # inside glossy black leather panels completes cleanly with 0% leak into dim white hexagons.
+                            if roi_m is not None:
+                                core_dark = roi_m & (color_gate > 0.35)
+                                glossy_cand = (
+                                    roi_m
+                                    & (~is_green_shadow)
+                                    & (~is_warm_bg)
+                                    & (l_env >= 0.90)
+                                    & (albedo_rel <= 0.86)
+                                    & (ok_l <= 0.85)
+                                )
+                                if np.any(core_dark) and np.any(glossy_cand):
+                                    gdim = 192
+                                    gs = min(1.0, float(gdim) / float(max(h, w)))
+                                    gh = max(16, int(round(h * gs)))
+                                    gw = max(16, int(round(w * gs)))
+                                    core_s = np.asarray(
+                                        Image.fromarray(core_dark.astype(np.uint8) * 255, mode="L")
+                                        .resize((gw, gh), Image.Resampling.NEAREST)
+                                        .filter(ImageFilter.MinFilter(size=3))
+                                    ) > 127
+                                    cand_s = np.asarray(
+                                        Image.fromarray(glossy_cand.astype(np.uint8) * 255, mode="L").resize((gw, gh), Image.Resampling.NEAREST)
+                                    ) > 127
+                                    l_s = np.asarray(
+                                        Image.fromarray((np.clip(ok_l, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L").resize((gw, gh), Image.Resampling.BILINEAR),
+                                        dtype=np.float32,
+                                    ) / 255.0
+                                    grad_s = _edge_magnitude(l_s)
+                                    passable = cand_s & (grad_s < 0.19) & (l_s <= 0.85)
+                                    grown = core_s.copy()
+                                    frontier = core_s.copy()
+                                    for _ in range(18):
+                                        dil = np.zeros_like(frontier)
+                                        dil[1:, :] |= frontier[:-1, :]
+                                        dil[:-1, :] |= frontier[1:, :]
+                                        dil[:, 1:] |= frontier[:, :-1]
+                                        dil[:, :-1] |= frontier[:, 1:]
+                                        nxt = dil & passable & (~grown)
+                                        if not np.any(nxt):
+                                            break
+                                        grown |= nxt
+                                        frontier = nxt
+                                    grown_full = np.asarray(
+                                        Image.fromarray(grown.astype(np.uint8) * 255, mode="L").resize((w, h), Image.Resampling.BILINEAR),
+                                        dtype=np.uint8,
+                                    ) > 127
+                                    glossy_absorbed = (
+                                        grown_full
+                                        & roi_m
+                                        & (~is_green_shadow)
+                                        & (~is_warm_bg)
+                                        & (l_env >= 0.90)
+                                        & (ok_l <= 0.86)
+                                        & (albedo_rel <= 0.86)
+                                    )
+                                    glossy_w = np.where(glossy_absorbed, np.clip((0.88 - ok_l) / 0.14, 0.65, 1.0), 0.0)
+                                    color_gate = np.maximum(color_gate, glossy_w)
                     else:
                         # Smooth falloff inside tolerance; strictly 0 outside so unrelated colors stay untouched
                         color_gate = np.clip((tol - dist_rgb) / max(tol * 0.45, 0.02), 0.0, 1.0)
                     alpha_m = alpha_m * color_gate
+                    if is_dark_src:
+                        # Protect crisp white stitching seams from pink halo
+                        alpha_m = np.where((ok_l > 0.82) & (~glossy_absorbed), 0.0, alpha_m)
                     if not np.any(alpha_m > 1e-3):
                         warnings.append(
                             f"recolor skipped: no pixels matched source_color={op.source_color} within tolerance={tol:.2f}."
@@ -641,6 +715,9 @@ class HybridImageEditor:
                     np.maximum(np.maximum(dark_factor, dark_neutral), light_factor),
                     gray_factor * 0.75,
                 )
+                if is_dark_src:
+                    # Keep glossy glare smoothly shifted with natural specular sheen
+                    l_shift_w = np.where(glossy_absorbed, np.maximum(l_shift_w, 0.85), l_shift_w)
 
                 new_ok = ok.copy()
                 active_m = alpha_m > 1e-3
@@ -648,10 +725,17 @@ class HybridImageEditor:
                     med_l = float(np.median(src_l[active_m]))
                     rel_shade = np.clip((src_l - med_l) * 0.72, -0.20, 0.24)
                     mapped_l = np.clip(tgt_l * 0.90 + rel_shade, 0.16, 0.96)
+                    if is_dark_src:
+                        glare_l = np.clip(tgt_l * 0.92 + (src_l - med_l) * 0.72, 0.16, 0.78)
+                        mapped_l = np.where(src_l > 0.54, glare_l, mapped_l)
                     eff_l_w = alpha_m * l_shift_w
                     new_ok[..., 0] = src_l * (1.0 - eff_l_w) + mapped_l * eff_l_w
 
                 c_gain = 0.88 + 0.10 * l_shift_w
+                if is_dark_src:
+                    # Soften chroma slightly on hottest specular glare so sunlight sheen reads photorealistically
+                    glare_desat = np.clip((0.88 - src_l) / 0.20, 0.55, 1.0)
+                    c_gain = np.where(src_l > 0.70, c_gain * glare_desat, c_gain)
                 new_ok[..., 1] = src_c * (1.0 - alpha_m) + (tgt_c * c_gain + src_c * (1.0 - c_gain)) * alpha_m
                 # Shortest angular interpolation for chromatic pixels; snap hue directly on dark/neutral sources
                 # so blending slate-blue (275 deg) -> red (25 deg) never passes through cyan/teal!

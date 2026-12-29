@@ -34,7 +34,7 @@ def _grass_and_white_ball(size: int = 96) -> np.ndarray:
 
 
 def test_version_is_1_1_0() -> None:
-    assert graphaxis.__version__ == "1.5.1"
+    assert graphaxis.__version__ == "1.6.0"
 
 
 def test_hybrid_director_pipeline_custom_refiner_and_fallback() -> None:

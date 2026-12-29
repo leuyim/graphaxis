@@ -219,13 +219,24 @@ def _compute_fg_geometry(
     ry = max((y2 - y1) * 0.5, 1.0)
     area = float(np.sum(fg_mask))
     fill_ratio = area / max(math.pi * rx * ry, 1.0)
+    wh_ratio = (x2 - x1 + 1) / max(float(y2 - y1 + 1), 1.0)
     if fill_ratio >= 0.52:
-        fg_ell = [
-            round(cx / w_denom, 4),
-            round(cy / h_denom, 4),
-            round((rx * 1.035) / w_denom, 4),
-            round((ry * 1.035) / h_denom, 4),
-        ]
+        if 0.80 <= wh_ratio <= 1.25 and ry < rx * 0.99:
+            r_true = max(rx, ry) * 1.035
+            cy_fit = min(float(h - 1), y1 + max(rx, ry) * 1.01)
+            fg_ell = [
+                round(cx / w_denom, 4),
+                round(cy_fit / h_denom, 4),
+                round(r_true / w_denom, 4),
+                round(r_true / h_denom, 4),
+            ]
+        else:
+            fg_ell = [
+                round(cx / w_denom, 4),
+                round(cy / h_denom, 4),
+                round((rx * 1.035) / w_denom, 4),
+                round((ry * 1.035) / h_denom, 4),
+            ]
         return fg_box, fg_ell
     return fg_box, None
 

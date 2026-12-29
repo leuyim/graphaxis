@@ -25,11 +25,12 @@ from graphaxis.mcp.server import GraphAxisMCPServer
 
 
 def _make_rich_test_image(w: int = 128, h: int = 128) -> np.ndarray:
-    """Render a built-in studio_3d soccer ball scene for realistic 2DGS fitting tests."""
+    """Render a smooth studio_3d soccer ball scene for deterministic 2DGS fitting tests."""
     reg = ExpertRegistry()
     exp = reg.get("studio_3d")
+    gax_studio = exp.exemplars["soccer_ball_3d"].replace("sky=daylight", "sky=studio").replace("pattern=grass", "pattern=checker")
     engine = GraphAxisEngine(device="cpu")
-    res = engine.render(exp.exemplars["soccer_ball_3d"], width=w, height=h)
+    res = engine.render(gax_studio, width=w, height=h)
     return res.rgba
 
 
@@ -40,7 +41,7 @@ def _rgba_to_b64(arr: np.ndarray) -> str:
 
 
 def test_version_is_1_0_0() -> None:
-    assert graphaxis.__version__ == "1.5.1"
+    assert graphaxis.__version__ == "1.6.0"
 
 
 def test_fit_render_recolor_and_composite_2dgs() -> None:
