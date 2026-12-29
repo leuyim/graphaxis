@@ -76,8 +76,10 @@ ROTATE pedestal deg=8
 #### Salida de 4 Canales sin Costo Extra (RGB + Depth + Normals + Masks)
 ![SDF Sculpture 4-Channel Output](docs/assets/sdf_sculpture_channels.png)
 
-### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO)
+### Edición Híbrida No Destructiva (Sin SAM / Sin GroundingDINO · Blueprint de Capas `v1.4.4`)
 ![Before and After Non-Destructive OKLCH Edit](docs/assets/edit_before_after.png)
+
+> **Nuevo en `v1.4.4` — Blueprint Estructurado de Capas sin SAM y Recoloración Elíptica sin Sangrado:** `analyze_image()` (`understand`) ahora devuelve un plano JSON completo (`layers.foreground` / `layers.background`, `color_sublayers`, `dimensions_px`, `bbox_px`, `bbox_norm`, `bbox` cartesiano, `ellipse_norm`, `component_count`, `llm_scene_brief` y `edit_targets` listos para pegar), junto con **`roi_ellipse` / `roi_circle` / `roi_shape="ellipse"`**, consultas semánticas con plurales ES/EN y **recoloración OKLCH cromáticamente segura** (separa paneles negros de cuero de sombras verdes oscuras del césped con 0% sangrado y 0 MB VRAM).
 
 ### Timelapse en Vivo Nodo por Nodo
 <p align="center"><img src="docs/assets/timelapse.gif" alt="GraphAxis Timelapse" width="320"></p>

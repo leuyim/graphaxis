@@ -23,7 +23,7 @@ from graphaxis.server.app import create_app
 
 
 def test_version_is_1_2_0() -> None:
-    assert graphaxis.__version__ == "1.4.3"
+    assert graphaxis.__version__ == "1.4.4"
 
 
 def test_mesh3d_glb_bvh_pbr_and_channels() -> None:

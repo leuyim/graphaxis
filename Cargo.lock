@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-core"
-version = "1.4.3"
+version = "1.4.4"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "graphaxis-py"
-version = "1.4.3"
+version = "1.4.4"
 dependencies = [
  "graphaxis-core",
  "pyo3",

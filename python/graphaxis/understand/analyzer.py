@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
+from PIL import Image
 
-from ..img2graph.segmenter import segment_image
+from ..img2graph.metrics import rgb_to_oklch_array
+from ..img2graph.segmenter import SegmentationResult, segment_image
 from .contracts import AuditReport, SpatialRelation
 
 if TYPE_CHECKING:
@@ -253,31 +255,422 @@ def analyze_render(result: RenderResult) -> AuditReport:
     return audit
 
 
+def _green_foliage_mask(arr_rgb: np.ndarray, oklch: np.ndarray) -> np.ndarray:
+    """Identify green foliage/grass pixels (including deep green shadows) via OKLCH hue + G excess."""
+    r = arr_rgb[..., 0].astype(np.int16)
+    g = arr_rgb[..., 1].astype(np.int16)
+    b = arr_rgb[..., 2].astype(np.int16)
+    ok_c = oklch[..., 1]
+    ok_h = oklch[..., 2]
+    g_excess = g - np.maximum(r, b)
+    return (ok_h >= 85.0) & (ok_h <= 172.0) & (ok_c > 0.017) & (g_excess >= 2)
+
+
+def _count_components(mask_bool: np.ndarray, *, work_dim: int = 96, min_px: int = 4) -> int:
+    """Count 4-connected components on a downscaled boolean mask (pure NumPy/Python, zero cv2/scipy)."""
+    h, w = mask_bool.shape
+    if h == 0 or w == 0 or not np.any(mask_bool):
+        return 0
+    scale = min(1.0, work_dim / float(max(h, w)))
+    wh = max(8, int(round(h * scale)))
+    ww = max(8, int(round(w * scale)))
+    small = np.asarray(
+        Image.fromarray(mask_bool.astype(np.uint8) * 255, mode="L").resize((ww, wh), Image.Resampling.NEAREST),
+        dtype=np.uint8,
+    ) > 127
+    grid = small.tolist()
+    visited = [[False] * ww for _ in range(wh)]
+    count = 0
+    for y0 in range(wh):
+        row = grid[y0]
+        vrow = visited[y0]
+        for x0 in range(ww):
+            if not row[x0] or vrow[x0]:
+                continue
+            vrow[x0] = True
+            stack = [(y0, x0)]
+            size = 0
+            while stack:
+                cy, cx = stack.pop()
+                size += 1
+                if cy > 0 and grid[cy - 1][cx] and not visited[cy - 1][cx]:
+                    visited[cy - 1][cx] = True
+                    stack.append((cy - 1, cx))
+                if cy + 1 < wh and grid[cy + 1][cx] and not visited[cy + 1][cx]:
+                    visited[cy + 1][cx] = True
+                    stack.append((cy + 1, cx))
+                if cx > 0 and grid[cy][cx - 1] and not visited[cy][cx - 1]:
+                    visited[cy][cx - 1] = True
+                    stack.append((cy, cx - 1))
+                if cx + 1 < ww and grid[cy][cx + 1] and not visited[cy][cx + 1]:
+                    visited[cy][cx + 1] = True
+                    stack.append((cy, cx + 1))
+            if size >= min_px:
+                count += 1
+    return count
+
+
+def _extract_color_sublayers(
+    arr_rgb: np.ndarray,
+    oklch: np.ndarray,
+    layer_mask: np.ndarray,
+    layer_name: str,
+    seg: SegmentationResult,
+    roi_ellipse: Optional[list[float]],
+    roi_box: list[float],
+    *,
+    min_area_ratio: float = 0.005,
+    max_sublayers: int = 6,
+) -> list[dict[str, Any]]:
+    """Quantize a layer mask into perceptual OKLCH color sublayers with exact bounds and EditOp templates."""
+    if not np.any(layer_mask):
+        return []
+    h, w = seg.height, seg.width
+    total_px = float(w * h)
+    w_denom = max(float(w - 1), 1.0)
+    h_denom = max(float(h - 1), 1.0)
+
+    ok_l = oklch[..., 0]
+    ok_c = oklch[..., 1]
+    ok_h = oklch[..., 2]
+    green_px = _green_foliage_mask(arr_rgb, oklch)
+
+    # Disjoint perceptual buckets (order matters: black & white separated cleanly before chromatic hues)
+    is_black = layer_mask & (ok_l <= 0.48) & (ok_c <= 0.088) & (~green_px)
+    rem = layer_mask & (~is_black)
+    is_white = rem & (((ok_l >= 0.72) & (ok_c <= 0.065)) | ((ok_l >= 0.56) & (ok_c <= 0.055)))
+    rem = rem & (~is_white)
+    is_green = rem & ((green_px) | ((ok_h >= 85.0) & (ok_h < 172.0) & (ok_c >= 0.03)))
+    rem = rem & (~is_green)
+    is_gray = rem & (ok_c < 0.05)
+    rem = rem & (~is_gray)
+    is_cyan = rem & (ok_h >= 172.0) & (ok_h < 215.0)
+    is_blue = rem & (ok_h >= 215.0) & (ok_h < 275.0)
+    is_purple = rem & (ok_h >= 275.0) & (ok_h < 325.0)
+    is_pink = rem & (ok_h >= 325.0) & (ok_h < 352.0)
+    is_red = rem & ((ok_h >= 352.0) | (ok_h < 30.0)) & (ok_l >= 0.30)
+    is_brown = rem & (((ok_h >= 352.0) | (ok_h < 65.0)) & (ok_l < 0.42) & (ok_c < 0.14))
+    is_orange = rem & (ok_h >= 30.0) & (ok_h < 65.0) & (~is_brown)
+    is_yellow = rem & (ok_h >= 65.0) & (ok_h < 85.0)
+
+    buckets: list[tuple[str, np.ndarray]] = [
+        ("black", is_black),
+        ("white", is_white),
+        ("gray", is_gray),
+        ("green", is_green),
+        ("blue", is_blue),
+        ("cyan", is_cyan),
+        ("red", is_red),
+        ("orange", is_orange),
+        ("yellow", is_yellow),
+        ("purple", is_purple),
+        ("pink", is_pink),
+        ("brown", is_brown),
+    ]
+
+    reg_totals: dict[int, int] = {r.region_id: max(r.pixel_count, 1) for r in seg.regions}
+    raw_items: list[tuple[int, dict[str, Any]]] = []
+    for cname, bmask in buckets:
+        cnt = int(np.sum(bmask))
+        area_r = cnt / total_px
+        if cnt == 0 or area_r < min_area_ratio:
+            continue
+        ys_b, xs_b = np.where(bmask)
+        x1_px, x2_px = int(xs_b.min()), int(xs_b.max())
+        y1_px, y2_px = int(ys_b.min()), int(ys_b.max())
+        rgb_vals = arr_rgb[bmask]
+        med_rgb = np.median(rgb_vals, axis=0)
+        mr, mg, mb = int(round(med_rgb[0])), int(round(med_rgb[1])), int(round(med_rgb[2]))
+        med_hex = f"#{mr:02x}{mg:02x}{mb:02x}"
+        ok_vals = oklch[bmask]
+        med_l = float(np.median(ok_vals[:, 0]))
+        med_c = float(np.median(ok_vals[:, 1]))
+        med_h = float(np.median(ok_vals[:, 2]))
+        p10_l, p90_l = np.percentile(ok_vals[:, 0], [10, 90])
+
+        overlap_ids: list[int] = []
+        unique_r, counts_r = np.unique(seg.labels[bmask], return_counts=True)
+        for rid_v, ov_cnt in zip(unique_r.tolist(), counts_r.tolist()):
+            if ov_cnt / float(reg_totals.get(int(rid_v), 1)) >= 0.10 or ov_cnt / float(cnt) >= 0.10:
+                overlap_ids.append(int(rid_v))
+
+        edit_op: dict[str, Any] = {"op": "recolor"}
+        if layer_name == "foreground":
+            if roi_ellipse is not None:
+                edit_op["roi_ellipse"] = [round(v, 4) for v in roi_ellipse]
+            else:
+                edit_op["roi_box"] = [round(v, 4) for v in roi_box]
+        else:
+            # For background edits, prefer exact matching region_ids when clean; else source_color
+            bg_only = [rid for rid in overlap_ids if rid in {r.region_id for r in seg.regions if r.touches_border}]
+            if bg_only:
+                edit_op["regions"] = sorted(bg_only)
+
+        if cname == "black":
+            edit_op["source_color"] = "#141820"
+            edit_op["tolerance"] = 0.50
+        elif cname == "white":
+            edit_op["source_color"] = med_hex
+            edit_op["tolerance"] = 0.24
+        else:
+            edit_op["source_color"] = med_hex
+            edit_op["tolerance"] = 0.28
+        edit_op["color"] = "<TARGET_HEX>"
+
+        raw_items.append(
+            (
+                cnt,
+                {
+                    "id": f"{layer_name}_{cname}",
+                    "layer": layer_name,
+                    "color_name": cname,
+                    "pixel_count": cnt,
+                    "area_ratio": round(area_r, 4),
+                    "component_count": _count_components(bmask),
+                    "hex": med_hex,
+                    "oklch_median": [round(med_l, 4), round(med_c, 4), round(med_h, 1)],
+                    "l_range": [round(float(p10_l), 3), round(float(p90_l), 3)],
+                    "bbox_px": [x1_px, y1_px, x2_px, y2_px],
+                    "bbox_norm": [
+                        round(x1_px / w_denom, 4),
+                        round(y1_px / h_denom, 4),
+                        round(x2_px / w_denom, 4),
+                        round(y2_px / h_denom, 4),
+                    ],
+                    "dimensions_px": [x2_px - x1_px + 1, y2_px - y1_px + 1],
+                    "centroid_norm": [
+                        round(float(xs_b.mean()) / w_denom, 4),
+                        round(float(ys_b.mean()) / h_denom, 4),
+                    ],
+                    "region_ids": sorted(overlap_ids),
+                    "recommended_edit_op": edit_op,
+                },
+            )
+        )
+
+    raw_items.sort(key=lambda item: -item[0])
+    return [item[1] for item in raw_items[:max_sublayers]]
+
+
+def _build_scene_brief(
+    w: int,
+    h: int,
+    fg_layer: dict[str, Any],
+    bg_layer: dict[str, Any],
+    edit_targets: dict[str, dict[str, Any]],
+) -> str:
+    """Compact structured text brief giving any LLM exact geometry, layers, colors & edit handles."""
+    lines = [f"Image {w}x{h} px (coordinates normalized 0..1 top-down; px exact):"]
+    if fg_layer.get("bbox_px"):
+        ell = fg_layer.get("ellipse_norm")
+        ell_txt = f" | ellipse={ell}" if ell else ""
+        lines.append(
+            f"- FOREGROUND ({fg_layer['shape_hint']}, {fg_layer['area_ratio']:.1%}): "
+            f"bbox_px={fg_layer['bbox_px']} dims={fg_layer['dimensions_px'][0]}x{fg_layer['dimensions_px'][1]}px{ell_txt}"
+        )
+        for sl in fg_layer.get("color_sublayers", [])[:5]:
+            lines.append(
+                f"  * {sl['id']}: {sl['area_ratio']:.1%}, ~{sl['component_count']} parts, hex={sl['hex']}, "
+                f"L={sl['l_range'][0]:.2f}..{sl['l_range'][1]:.2f}, bbox_norm={sl['bbox_norm']}"
+            )
+    if bg_layer.get("color_sublayers"):
+        bg_parts = ", ".join(
+            f"{sl['id']}({sl['area_ratio']:.1%}, {sl['hex']})" for sl in bg_layer["color_sublayers"][:4]
+        )
+        lines.append(f"- BACKGROUND ({bg_layer['area_ratio']:.1%}): {bg_parts}")
+    if edit_targets:
+        handles = ", ".join(sorted(edit_targets.keys()))
+        lines.append(f"- READY edit_targets (replace '<TARGET_HEX>' and pass to edit_non_destructive ops): {handles}")
+    return "\n".join(lines)
+
+
 def analyze_image(rgba: np.ndarray, *, n_regions: int = 12) -> dict[str, Any]:
-    """Deterministically understand an external image without calling a VLM."""
+    """Deterministically understand an external image with full layer/coordinate blueprint (zero VLM/SAM)."""
     seg = segment_image(rgba, n_regions=n_regions)
+    h, w = seg.height, seg.width
+    total_px = float(w * h)
+    w_denom = max(float(w - 1), 1.0)
+    h_denom = max(float(h - 1), 1.0)
+    aspect = w / max(h, 1)
+
+    arr = np.asarray(rgba)
+    if arr.ndim == 2:
+        arr_rgb = np.stack([arr, arr, arr], axis=-1)
+    elif arr.shape[2] >= 3:
+        arr_rgb = arr[..., :3]
+    else:
+        arr_rgb = np.repeat(arr[..., :1], 3, axis=2)
+    if arr_rgb.dtype != np.uint8:
+        arr_rgb = (np.nan_to_num(np.clip(arr_rgb.astype(np.float32), 0.0, 1.0), nan=0.0) * 255.0 + 0.5).astype(np.uint8)
+    oklch = rgb_to_oklch_array(arr_rgb)
+    green_px = _green_foliage_mask(arr_rgb, oklch)
+
+    # Identify foreground vs background layer from border-touching topology
+    fg_regions = [r for r in seg.regions if not r.touches_border]
+    fg_region_ids = [r.region_id for r in fg_regions]
+    if not fg_regions and seg.regions:
+        # Fallback: pick central-most regions when all touch border
+        ordered = sorted(seg.regions, key=lambda r: math.hypot(r.centroid_cartesian[0], r.centroid_cartesian[1]))
+        fg_regions = ordered[: max(1, len(ordered) // 3)]
+        fg_region_ids = [r.region_id for r in fg_regions]
+    fg_id_set = set(fg_region_ids)
+
+    fg_raw_mask = seg.mask_for(fg_region_ids)
+    bg_raw_mask = ~fg_raw_mask
+
+    # Check if background is predominantly green foliage so circular/elliptical foreground recovery stays crisp
+    bg_is_green = bool(np.any(bg_raw_mask) and float(np.mean(green_px[bg_raw_mask])) >= 0.35)
+
+    fg_layer: dict[str, Any] = {
+        "region_ids": sorted(fg_region_ids),
+        "area_ratio": 0.0,
+        "shape_hint": "none",
+        "bbox_px": [],
+        "bbox_norm": [],
+        "bbox_cartesian": [],
+        "dimensions_px": [],
+        "centroid_px": [],
+        "centroid_norm": [],
+        "ellipse_norm": None,
+        "color_sublayers": [],
+    }
+    fg_effective_mask = fg_raw_mask.copy()
+    fg_roi_ellipse: Optional[list[float]] = None
+    fg_roi_box: list[float] = [0.0, 0.0, 1.0, 1.0]
+
+    if np.any(fg_raw_mask):
+        ys_f, xs_f = np.where(fg_raw_mask)
+        x1_px, x2_px = int(xs_f.min()), int(xs_f.max())
+        y1_px, y2_px = int(ys_f.min()), int(ys_f.max())
+        fg_w_px = x2_px - x1_px + 1
+        fg_h_px = y2_px - y1_px + 1
+        cx_px = (x1_px + x2_px) * 0.5
+        cy_px = (y1_px + y2_px) * 0.5
+        rx_px = max((x2_px - x1_px) * 0.5, 1.0)
+        ry_px = max((y2_px - y1_px) * 0.5, 1.0)
+        raw_area = float(np.sum(fg_raw_mask))
+        ell_area = math.pi * rx_px * ry_px
+        fill_ratio = raw_area / max(ell_area, 1.0)
+        rect_fill = raw_area / max(float(fg_w_px * fg_h_px), 1.0)
+        wh_ratio = fg_w_px / max(float(fg_h_px), 1.0)
+
+        if 0.78 <= wh_ratio <= 1.28 and fill_ratio >= 0.52:
+            shape_hint = "circular"
+        elif fill_ratio >= 0.52:
+            shape_hint = "elliptical"
+        elif rect_fill >= 0.78:
+            shape_hint = "rectangular"
+        else:
+            shape_hint = "irregular"
+
+        fg_bbox_norm = [
+            round(x1_px / w_denom, 4),
+            round(y1_px / h_denom, 4),
+            round(x2_px / w_denom, 4),
+            round(y2_px / h_denom, 4),
+        ]
+        fg_roi_box = fg_bbox_norm
+
+        if shape_hint in ("circular", "elliptical"):
+            # Slight margin (1.035x) so lower edge dark panels are never clipped while staying well inside grass shadow
+            ell_cx_n = round(cx_px / w_denom, 4)
+            ell_cy_n = round(cy_px / h_denom, 4)
+            ell_rx_n = round((rx_px * 1.035) / w_denom, 4)
+            ell_ry_n = round((ry_px * 1.035) / h_denom, 4)
+            fg_roi_ellipse = [ell_cx_n, ell_cy_n, ell_rx_n, ell_ry_n]
+            yy, xx = np.ogrid[:h, :w]
+            inside_ell = ((xx - cx_px) / max(rx_px * 1.035, 1.0)) ** 2 + ((yy - cy_px) / max(ry_px * 1.035, 1.0)) ** 2 <= 1.0
+            if bg_is_green:
+                fg_effective_mask = fg_raw_mask | (inside_ell & (~green_px))
+            else:
+                # Recover dark neutral interior holes merged into border shadows without absorbing saturated bg
+                dark_interior = (oklch[..., 0] <= 0.45) & (oklch[..., 1] <= 0.085)
+                fg_effective_mask = fg_raw_mask | (inside_ell & dark_interior)
+
+        ys_e, xs_e = np.where(fg_effective_mask)
+        ex1, ex2 = int(xs_e.min()), int(xs_e.max())
+        ey1, ey2 = int(ys_e.min()), int(ys_e.max())
+        fg_bb_cart, _, _ = _bbox_cartesian(fg_effective_mask, w, h)
+        fg_sublayers = _extract_color_sublayers(
+            arr_rgb, oklch, fg_effective_mask, "foreground", seg, fg_roi_ellipse, fg_roi_box
+        )
+        fg_layer = {
+            "region_ids": sorted(fg_region_ids),
+            "area_ratio": round(float(np.sum(fg_effective_mask)) / total_px, 4),
+            "shape_hint": shape_hint,
+            "bbox_px": [ex1, ey1, ex2, ey2],
+            "bbox_norm": [
+                round(ex1 / w_denom, 4),
+                round(ey1 / h_denom, 4),
+                round(ex2 / w_denom, 4),
+                round(ey2 / h_denom, 4),
+            ],
+            "bbox_cartesian": fg_bb_cart,
+            "dimensions_px": [ex2 - ex1 + 1, ey2 - ey1 + 1],
+            "centroid_px": [int(round(float(xs_e.mean()))), int(round(float(ys_e.mean())))],
+            "centroid_norm": [round(float(xs_e.mean()) / w_denom, 4), round(float(ys_e.mean()) / h_denom, 4)],
+            "ellipse_norm": fg_roi_ellipse,
+            "color_sublayers": fg_sublayers,
+        }
+
+    bg_effective_mask = ~fg_effective_mask
+    bg_region_ids = sorted(r.region_id for r in seg.regions if r.region_id not in fg_id_set)
+    bg_sublayers = _extract_color_sublayers(
+        arr_rgb, oklch, bg_effective_mask, "background", seg, None, [0.0, 0.0, 1.0, 1.0]
+    )
+    bg_layer: dict[str, Any] = {
+        "region_ids": bg_region_ids,
+        "area_ratio": round(float(np.sum(bg_effective_mask)) / total_px, 4),
+        "dominant_is_green": bg_is_green,
+        "color_sublayers": bg_sublayers,
+    }
+
+    edit_targets: dict[str, dict[str, Any]] = {}
+    for sl in fg_layer["color_sublayers"]:
+        edit_targets[sl["id"]] = dict(sl["recommended_edit_op"])
+    for sl in bg_layer["color_sublayers"]:
+        edit_targets[sl["id"]] = dict(sl["recommended_edit_op"])
+
     items = [
-        (f"R{r.region_id}", r.bbox_cartesian, r.centroid_cartesian, 0.5 if not r.touches_border else 0.1)
+        (f"R{r.region_id}", r.bbox_cartesian, r.centroid_cartesian, 0.5 if r.region_id in fg_id_set else 0.1)
         for r in seg.regions
     ]
     rels = _compute_relations(items)
-    arr = np.asarray(rgba)
+    llm_scene_brief = _build_scene_brief(w, h, fg_layer, bg_layer, edit_targets)
+
     return {
-        "width": seg.width,
-        "height": seg.height,
+        "width": w,
+        "height": h,
+        "aspect_ratio": round(aspect, 4),
         "segment_ms": seg.segment_ms,
         "region_count": len(seg.regions),
         "symmetry_x_score": _symmetry_x_score(arr),
         "dominant_colors_hex": _dominant_colors(arr, k=5),
-        "mean_brightness": round(float(np.mean(arr[..., :3]) / 255.0), 3),
+        "mean_brightness": round(float(np.mean(arr_rgb) / 255.0), 3),
+        "llm_scene_brief": llm_scene_brief,
+        "layers": {
+            "foreground": fg_layer,
+            "background": bg_layer,
+        },
+        "edit_targets": edit_targets,
         "regions": [
             {
                 "id": f"R{r.region_id}",
+                "region_id": r.region_id,
+                "layer": "foreground" if r.region_id in fg_id_set else "background",
+                "color_name": r.color_name,
+                "pixel_count": r.pixel_count,
                 "area_ratio": r.area_ratio,
                 "hex": r.mean_hex,
                 "oklch": list(r.mean_oklch),
                 "bbox": r.bbox_cartesian,
+                "bbox_px": r.bbox_px,
+                "bbox_norm": r.bbox_norm,
+                "dimensions_px": r.dimensions_px,
                 "centroid": r.centroid_cartesian,
+                "centroid_px": r.centroid_px,
+                "centroid_norm": r.centroid_norm,
+                "ellipse_norm": r.ellipse_norm,
                 "touches_border": r.touches_border,
                 "neighbors": [f"R{nb}" for nb in r.neighbors],
             }

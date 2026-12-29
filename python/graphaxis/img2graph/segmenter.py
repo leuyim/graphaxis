@@ -13,6 +13,36 @@ from PIL import Image
 from .metrics import rgb_to_lab_array, rgb_to_oklch_array
 
 
+def classify_oklch_color(l: float, c: float, h: float) -> str:
+    """Classify an OKLCH color into a canonical perceptual name."""
+    hue = float(h) % 360.0
+    if l <= 0.24 and c <= 0.085:
+        if 85.0 <= hue <= 172.0 and c >= 0.022:
+            return "dark_green"
+        return "black"
+    if l <= 0.45 and c <= 0.088 and not (85.0 <= hue <= 172.0 and c >= 0.022):
+        return "black" if l <= 0.34 else "dark_gray"
+    if l >= 0.78 and c <= 0.065:
+        return "white"
+    if c < 0.05:
+        return "dark_gray" if l < 0.42 else ("white" if l >= 0.85 else "gray")
+    if 85.0 <= hue < 172.0:
+        return "dark_green" if l < 0.36 else "green"
+    if 172.0 <= hue < 215.0:
+        return "cyan"
+    if 215.0 <= hue < 275.0:
+        return "blue"
+    if 275.0 <= hue < 325.0:
+        return "purple"
+    if 325.0 <= hue < 352.0:
+        return "pink"
+    if hue >= 352.0 or hue < 30.0:
+        return "brown" if (l < 0.42 and c < 0.14) else "red"
+    if 30.0 <= hue < 65.0:
+        return "brown" if (l < 0.46 and c < 0.14) else "orange"
+    return "yellow"
+
+
 @dataclass
 class RegionInfo:
     region_id: int
@@ -25,6 +55,13 @@ class RegionInfo:
     centroid_cartesian: list[float]  # [cx, cy]
     touches_border: bool
     neighbors: list[int] = field(default_factory=list)
+    bbox_px: list[int] = field(default_factory=list)          # [x1, y1, x2, y2]
+    bbox_norm: list[float] = field(default_factory=list)      # [x1, y1, x2, y2] in 0..1 top-down
+    centroid_px: list[int] = field(default_factory=list)      # [cx, cy]
+    centroid_norm: list[float] = field(default_factory=list)  # [cx, cy] in 0..1 top-down
+    dimensions_px: list[int] = field(default_factory=list)    # [w_px, h_px]
+    ellipse_norm: list[float] = field(default_factory=list)   # [cx, cy, rx, ry] in 0..1 top-down
+    color_name: str = ""
 
 
 @dataclass
@@ -169,6 +206,20 @@ def segment_image(
         ok_m = oklch_full[m].mean(axis=0)
         rx_vals = fgx[m]
         ry_vals = fgy[m]
+        ys_r, xs_r = np.where(m)
+        x1_px, x2_px = int(xs_r.min()), int(xs_r.max())
+        y1_px, y2_px = int(ys_r.min()), int(ys_r.max())
+        cx_px = int(round(float(xs_r.mean())))
+        cy_px = int(round(float(ys_r.mean())))
+        w_denom = max(float(w - 1), 1.0)
+        h_denom = max(float(h - 1), 1.0)
+        bx1_n = round(x1_px / w_denom, 4)
+        by1_n = round(y1_px / h_denom, 4)
+        bx2_n = round(x2_px / w_denom, 4)
+        by2_n = round(y2_px / h_denom, 4)
+        ok_l_m = float(ok_m[0])
+        ok_c_m = float(ok_m[1])
+        ok_h_m = float(ok_m[2])
         regions.append(
             RegionInfo(
                 region_id=rid,
@@ -176,7 +227,7 @@ def segment_image(
                 area_ratio=round(cnt / total_px, 4),
                 mean_rgb=(mr, mg, mb),
                 mean_hex=f"#{mr:02x}{mg:02x}{mb:02x}",
-                mean_oklch=(round(float(ok_m[0]), 4), round(float(ok_m[1]), 4), round(float(ok_m[2]), 1)),
+                mean_oklch=(round(ok_l_m, 4), round(ok_c_m, 4), round(ok_h_m, 1)),
                 bbox_cartesian=[
                     round(float(rx_vals.min()), 3),
                     round(float(ry_vals.min()), 3),
@@ -186,6 +237,18 @@ def segment_image(
                 centroid_cartesian=[round(float(rx_vals.mean()), 3), round(float(ry_vals.mean()), 3)],
                 touches_border=(rid in border_ids),
                 neighbors=sorted(adj[rid]),
+                bbox_px=[x1_px, y1_px, x2_px, y2_px],
+                bbox_norm=[bx1_n, by1_n, bx2_n, by2_n],
+                centroid_px=[cx_px, cy_px],
+                centroid_norm=[round(float(xs_r.mean()) / w_denom, 4), round(float(ys_r.mean()) / h_denom, 4)],
+                dimensions_px=[x2_px - x1_px + 1, y2_px - y1_px + 1],
+                ellipse_norm=[
+                    round((bx1_n + bx2_n) * 0.5, 4),
+                    round((by1_n + by2_n) * 0.5, 4),
+                    round(max((bx2_n - bx1_n) * 0.5, 0.001), 4),
+                    round(max((by2_n - by1_n) * 0.5, 0.001), 4),
+                ],
+                color_name=classify_oklch_color(ok_l_m, ok_c_m, ok_h_m),
             )
         )
 

@@ -20,16 +20,16 @@ from ..img2graph.segmenter import SegmentationResult, segment_image
 
 # Canonical OKLab reference points (L, a, b) for bilingual semantic color lookup
 _COLOR_WORDS: dict[str, tuple[str, ...]] = {
-    "green": ("green", "verde", "grass", "cesped", "césped", "pasto", "foliage", "follaje", "leaf", "hoja", "lawn", "turf"),
-    "blue": ("blue", "azul", "sky", "cielo", "water", "agua", "ocean", "mar", "cyan", "cian", "celeste"),
-    "red": ("red", "rojo", "roja", "crimson", "scarlet", "terracotta", "terracota", "cherry"),
-    "yellow": ("yellow", "amarillo", "amarilla", "gold", "dorado", "amber", "sun", "sol"),
-    "orange": ("orange", "naranja", "anaranjado", "peach", "coral"),
-    "purple": ("purple", "morado", "violet", "violeta", "lavender", "indigo", "lila"),
-    "pink": ("pink", "rosa", "magenta", "fuchsia"),
-    "white": ("white", "blanco", "blanca", "snow", "nieve", "light"),
-    "black": ("black", "negro", "negra", "dark", "oscuro", "shadow", "sombra"),
-    "gray": ("gray", "grey", "gris", "silver", "plateado", "metal"),
+    "green": ("green", "greens", "verde", "verdes", "grass", "cesped", "césped", "pasto", "foliage", "follaje", "leaf", "leaves", "hoja", "hojas", "lawn", "turf"),
+    "blue": ("blue", "blues", "azul", "azules", "sky", "cielo", "water", "agua", "ocean", "mar", "cyan", "cian", "celeste"),
+    "red": ("red", "reds", "rojo", "roja", "rojos", "rojas", "crimson", "scarlet", "terracotta", "terracota", "cherry"),
+    "yellow": ("yellow", "yellows", "amarillo", "amarilla", "amarillos", "amarillas", "gold", "dorado", "dorada", "amber", "sun", "sol"),
+    "orange": ("orange", "oranges", "naranja", "naranjas", "anaranjado", "anaranjados", "peach", "coral"),
+    "purple": ("purple", "purples", "morado", "morada", "morados", "moradas", "violet", "violeta", "violetas", "lavender", "indigo", "lila"),
+    "pink": ("pink", "pinks", "rosa", "rosas", "magenta", "fuchsia"),
+    "white": ("white", "whites", "blanco", "blanca", "blancos", "blancas", "snow", "nieve", "light"),
+    "black": ("black", "blacks", "negro", "negra", "negros", "negras", "dark", "darks", "oscuro", "oscura", "oscuros", "oscuras", "shadow", "shadows", "sombra", "sombras"),
+    "gray": ("gray", "grays", "grey", "greys", "gris", "grises", "silver", "plateado", "plateada", "metal"),
 }
 
 _COLOR_HEX: dict[str, str] = {
@@ -46,8 +46,13 @@ _COLOR_HEX: dict[str, str] = {
 }
 
 _SPATIAL_WORDS: dict[str, tuple[str, ...]] = {
-    "background": ("background", "fondo", "bg", "backdrop", "border", "borde", "rim", "edge"),
-    "foreground": ("foreground", "subject", "sujeto", "object", "objeto", "product", "producto", "center", "centro", "ball", "balon", "balón"),
+    "background": ("background", "fondo", "bg", "backdrop", "border", "borde", "bordes", "rim", "edge"),
+    "foreground": (
+        "foreground", "subject", "sujeto", "object", "objeto", "product", "producto",
+        "center", "centro", "ball", "balon", "balón", "balones", "pelota", "esfera",
+        "recuadro", "recuadros", "panel", "paneles", "cuadro", "cuadros",
+        "figura", "logo", "icono", "iconos", "persona", "auto", "carro", "coche",
+    ),
     "top": ("top", "arriba", "upper", "superior", "up"),
     "bottom": ("bottom", "abajo", "lower", "inferior", "floor", "ground", "suelo", "piso"),
     "left": ("left", "izquierda", "izquierdo"),
@@ -81,17 +86,30 @@ def _hue_diff_deg(a: float, b: float) -> float:
 
 
 def _tokenize_words(txt: str) -> set[str]:
-    out: set[str] = set()
+    base: set[str] = set()
     cur: list[str] = []
     for ch in (txt or "").lower():
         if ch.isalnum():
             cur.append(ch)
         else:
             if cur:
-                out.add("".join(cur))
+                base.add("".join(cur))
                 cur.clear()
     if cur:
-        out.add("".join(cur))
+        base.add("".join(cur))
+    out = set(base)
+    # Lightweight ES/EN plural stem expansion so "negros"/"paneles"/"verdes" always hit
+    for tok in base:
+        if len(tok) > 4 and tok.endswith("es"):
+            out.add(tok[:-2])
+            out.add(tok[:-1])
+        elif len(tok) > 3 and tok.endswith("s"):
+            out.add(tok[:-1])
+        if tok.endswith("os") and len(tok) > 4:
+            out.add(tok[:-1])
+        if tok.endswith("as") and len(tok) > 4:
+            out.add(tok[:-1])
+            out.add(tok[:-2] + "o")
     return out
 
 
@@ -101,6 +119,8 @@ class SemanticSelection(BaseModel):
     region_ids: list[int] = Field(default_factory=list)
     source_color: Optional[str] = None
     tolerance: float = 0.28
+    roi_ellipse: Optional[list[float]] = None
+    roi_box: Optional[list[float]] = None
     method: Literal["llm", "deterministic"] = "deterministic"
     rationale: str = ""
     regions_considered: int = 0
@@ -147,7 +167,50 @@ def _extract_json_object(raw: str) -> Optional[dict[str, Any]]:
         return None
 
 
-def _select_deterministic(catalog: list[dict[str, Any]], query: str) -> SemanticSelection:
+def _compute_fg_geometry(seg: Optional[SegmentationResult]) -> tuple[Optional[list[float]], Optional[list[float]]]:
+    """Compute normalized foreground bbox [x1,y1,x2,y2] and ellipse [cx,cy,rx,ry] from non-border regions."""
+    if seg is None or not seg.regions:
+        return None, None
+    fg_ids = [r.region_id for r in seg.regions if not r.touches_border]
+    if not fg_ids:
+        return None, None
+    fg_mask = seg.mask_for(fg_ids)
+    if not np.any(fg_mask):
+        return None, None
+    h, w = seg.height, seg.width
+    ys, xs = np.where(fg_mask)
+    x1, x2 = int(xs.min()), int(xs.max())
+    y1, y2 = int(ys.min()), int(ys.max())
+    w_denom = max(float(w - 1), 1.0)
+    h_denom = max(float(h - 1), 1.0)
+    fg_box = [
+        round(x1 / w_denom, 4),
+        round(y1 / h_denom, 4),
+        round(x2 / w_denom, 4),
+        round(y2 / h_denom, 4),
+    ]
+    cx = (x1 + x2) * 0.5
+    cy = (y1 + y2) * 0.5
+    rx = max((x2 - x1) * 0.5, 1.0)
+    ry = max((y2 - y1) * 0.5, 1.0)
+    area = float(np.sum(fg_mask))
+    fill_ratio = area / max(math.pi * rx * ry, 1.0)
+    if fill_ratio >= 0.52:
+        fg_ell = [
+            round(cx / w_denom, 4),
+            round(cy / h_denom, 4),
+            round((rx * 1.035) / w_denom, 4),
+            round((ry * 1.035) / h_denom, 4),
+        ]
+        return fg_box, fg_ell
+    return fg_box, None
+
+
+def _select_deterministic(
+    catalog: list[dict[str, Any]],
+    query: str,
+    seg: Optional[SegmentationResult] = None,
+) -> SemanticSelection:
     tokens = _tokenize_words(query)
     if not tokens or not catalog:
         return SemanticSelection(region_ids=[], method="deterministic", rationale="Empty query or no regions.", regions_considered=len(catalog))
@@ -155,6 +218,7 @@ def _select_deterministic(catalog: list[dict[str, Any]], query: str) -> Semantic
     matched_colors = [cname for cname, words in _COLOR_WORDS.items() if tokens & set(words)]
     matched_spatial = [sname for sname, words in _SPATIAL_WORDS.items() if tokens & set(words)]
 
+    fg_box, fg_ell = _compute_fg_geometry(seg) if "foreground" in matched_spatial else (None, None)
     candidates = list(catalog)
     notes: list[str] = []
 
@@ -182,6 +246,8 @@ def _select_deterministic(catalog: list[dict[str, Any]], query: str) -> Semantic
 
     source_color: Optional[str] = None
     tolerance = 0.28
+    roi_ellipse: Optional[list[float]] = None
+    roi_box: Optional[list[float]] = None
     if matched_colors:
         target_name = matched_colors[0]
         tgt_rgb = _hex_to_rgb01(_COLOR_HEX[target_name])
@@ -192,26 +258,53 @@ def _select_deterministic(catalog: list[dict[str, Any]], query: str) -> Semantic
             rgb = _hex_to_rgb01(r["hex"])
             chroma = _oklab_chroma(rgb)
             l_val, _, _ = _rgb01_to_oklab(rgb)
+            hue_val = _oklab_hue_deg(rgb)
             if target_name == "white":
-                if l_val >= 0.78 and chroma <= 0.08:
+                if l_val >= 0.72 and chroma <= 0.08:
                     color_hits.append(r)
             elif target_name == "black":
-                if l_val <= 0.28 and chroma <= 0.09:
+                # Include sunlit dark-slate panels (L up to 0.46) while rejecting dark green grass shadows
+                is_green_reg = 85.0 <= hue_val <= 172.0 and chroma >= 0.025
+                if l_val <= 0.46 and chroma <= 0.095 and not is_green_reg:
                     color_hits.append(r)
             elif target_name == "gray":
                 if 0.25 <= l_val <= 0.80 and chroma <= 0.055:
                     color_hits.append(r)
             else:
                 # Chromatic match: reject neutral whites/blacks/grays so grass never bleeds onto white balls!
-                if chroma >= 0.045 and _hue_diff_deg(_oklab_hue_deg(rgb), tgt_h) <= 46.0:
+                if chroma >= 0.045 and _hue_diff_deg(hue_val, tgt_h) <= 46.0:
                     if abs(l_val - tgt_l) <= 0.48:
                         color_hits.append(r)
+
+        if target_name == "black" and "foreground" in matched_spatial and (fg_ell is not None or fg_box is not None):
+            # Scope to the full foreground ellipse/box so interior dark panels merged with border shadows
+            # (e.g. lower soccer ball pentagons) are included while grass outside the ellipse stays untouched.
+            roi_ellipse = fg_ell
+            roi_box = None if fg_ell is not None else fg_box
+            source_color = "#141820"
+            tolerance = 0.50
+            ids_out = [int(r["id"]) for r in color_hits] if color_hits else []
+            notes.append(f"color=black(fg_roi,src={source_color})")
+            return SemanticSelection(
+                region_ids=ids_out,
+                source_color=source_color,
+                tolerance=tolerance,
+                roi_ellipse=roi_ellipse,
+                roi_box=roi_box,
+                method="deterministic",
+                rationale="Deterministic OKLab+spatial match: " + (", ".join(notes) if notes else "none"),
+                regions_considered=len(catalog),
+            )
+
         if color_hits:
             color_hits.sort(key=lambda x: -x["area_ratio"])
             candidates = color_hits
             source_color = str(color_hits[0]["hex"])
-            tolerance = 0.24 if target_name not in ("white", "black", "gray") else 0.18
+            tolerance = 0.24 if target_name not in ("white", "black", "gray") else (0.44 if target_name == "black" else 0.18)
             notes.append(f"color={target_name}({source_color})")
+            if "foreground" in matched_spatial:
+                roi_ellipse = fg_ell
+                roi_box = None if fg_ell is not None else fg_box
         else:
             candidates = []
             notes.append(f"color={target_name}(no_match)")
@@ -221,6 +314,8 @@ def _select_deterministic(catalog: list[dict[str, Any]], query: str) -> Semantic
         region_ids=ids_out,
         source_color=source_color,
         tolerance=tolerance,
+        roi_ellipse=roi_ellipse,
+        roi_box=roi_box,
         method="deterministic",
         rationale="Deterministic OKLab+spatial match: " + (", ".join(notes) if notes else "none"),
         regions_considered=len(catalog),
@@ -286,4 +381,4 @@ def select_regions_semantic(
         except Exception:
             pass
 
-    return _select_deterministic(catalog, query)
+    return _select_deterministic(catalog, query, seg=seg)

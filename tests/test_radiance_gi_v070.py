@@ -32,7 +32,7 @@ N bg z=0 type=bg_grad fill=#04060d fill2=#04060d
     assert abs(sc1.meta.gi - 1.25) < 1e-4
     sc2 = parse_gax(scene_to_gax(sc1))
     assert abs(sc2.meta.gi - 1.25) < 1e-4
-    assert graphaxis.__version__ == "1.4.3"
+    assert graphaxis.__version__ == "1.4.4"
 
 
 def test_radiance_cascades_2d_emissive_illumination():
