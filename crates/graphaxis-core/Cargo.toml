@@ -3,7 +3,13 @@ name = "graphaxis-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/graphaxis-core"
+readme = "../../README.md"
 description = "Zero-diffusion Cartesian graph2img core renderer (CPU Rayon + GPU wgpu)"
+keywords = ["graphics", "rendering", "wgpu", "vector", "llm"]
+categories = ["graphics", "rendering", "multimedia::images"]
 
 [dependencies]
 bytemuck = { version = "1.21", features = ["derive"] }

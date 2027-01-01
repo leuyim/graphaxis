@@ -9,3 +9,5 @@ members = [
 version = "1.8.0"
 edition = "2021"
 license = "MIT"
+repository = "https://github.com/leuyim/graphaxis"
+homepage = "https://github.com/leuyim/graphaxis"
